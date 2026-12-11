@@ -175,9 +175,17 @@ impl Core {
         if let Some(warn) = write_store(host, after) {
             self.pending_warns.push(warn);
         }
-        let top = podium_top(host, dimension)?;
+        let top = podium_top(host, dimension);
+        if let Some(warn) = podium_warn_line(top) {
+            self.pending_warns.push(warn);
+        }
+        let top = top?;
         let head = if self.config.spawn_head {
-            head_spot(host, level, players, top)
+            let (base, spot) = head_spot(host, level, players, top);
+            if let Some(warn) = head_air_warn_line(base, spot) {
+                self.pending_warns.push(warn);
+            }
+            spot
         } else {
             None
         };
@@ -274,7 +282,7 @@ fn head_spot(
     level: LevelRef,
     players: &[PlayerRef],
     top: [i32; 3],
-) -> Option<([i32; 3], &'static str)> {
+) -> ([i32; 3], Option<([i32; 3], &'static str)>) {
     let base = runtime::bedrock_base(top, |pos| {
         block_name(host, level, pos).is_some_and(|name| name == runtime::BEDROCK)
     });
@@ -283,7 +291,8 @@ fn head_spot(
         None => (0, 0),
     };
     let direction = runtime::facing(dx, dz);
-    runtime::head_spot(base, direction, |pos| cell(host, level, pos))
+    let spot = runtime::head_spot(base, direction, |pos| cell(host, level, pos));
+    (base, spot)
 }
 
 /// `Level.getNearestPlayer(base, -1, null)` among the End's players; upstream keeps the horizontal
@@ -398,6 +407,24 @@ pub fn write_warn_line(path: &str, error: Option<&str>) -> Option<String> {
     error.map(|error| format!("could not write {path}: {error}"))
 }
 
+/// The 0.1.0 podium warn, restored verbatim: `[moredragoneggs] no podium floor at 0,0`
+/// (the host adds the prefix), for a kill whose `MOTION_BLOCKING` height at the origin
+/// could not be read. A resolved podium top is `None`.
+pub fn podium_warn_line(top: Option<[i32; 3]>) -> Option<String> {
+    top.is_none().then(|| "no podium floor at 0,0".to_string())
+}
+
+/// The 0.1.0 head warn, restored verbatim: `[moredragoneggs] no air cell for the dragon
+/// head around <base>` (the host adds the prefix), for a four-try head search that found
+/// no air cell beside the podium's bedrock `base`. A found cell is `None`.
+pub fn head_air_warn_line(
+    base: [i32; 3],
+    spot: Option<([i32; 3], &'static str)>,
+) -> Option<String> {
+    spot.is_none()
+        .then(|| format!("no air cell for the dragon head around {base:?}"))
+}
+
 impl Core {
     /// Diagnostic lines queued outside the World phase (the config read), drained by the
     /// next World-phase hook, which is where `console_log` may run.
@@ -415,8 +442,8 @@ impl Core {
 mod tests {
     use super::super::runtime;
     use super::{
-        Core, Edge, Fight, config_log_line, kill_log_line, place_warn_line, world_log_line,
-        write_warn_line,
+        Core, Edge, Fight, config_log_line, head_air_warn_line, kill_log_line, place_warn_line,
+        podium_warn_line, world_log_line, write_warn_line,
     };
 
     #[test]
@@ -572,6 +599,31 @@ mod tests {
         );
         // A clean write emits no warn line.
         assert_eq!(write_warn_line(runtime::STORE_FILE, None), None);
+    }
+
+    #[test]
+    fn a_missing_podium_floor_warns_at_the_origin() {
+        // 0.1.0's shape: `no podium floor at 0,0` when the heightmap cannot answer.
+        assert_eq!(
+            podium_warn_line(None).as_deref(),
+            Some("no podium floor at 0,0")
+        );
+        // A resolved podium top emits no warn line.
+        assert_eq!(podium_warn_line(Some([0, 66, 0])), None);
+    }
+
+    #[test]
+    fn a_head_with_no_air_cell_warns_around_the_podium_base() {
+        // 0.1.0's shape: `no air cell for the dragon head around {base:?}`.
+        assert_eq!(
+            head_air_warn_line([0, 65, 0], None).as_deref(),
+            Some("no air cell for the dragon head around [0, 65, 0]")
+        );
+        // A found air cell (the head will be placed there) emits no warn line.
+        assert_eq!(
+            head_air_warn_line([0, 65, 0], Some(([0, 65, 1], "south"))),
+            None
+        );
     }
 
     #[test]

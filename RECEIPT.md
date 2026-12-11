@@ -1,11 +1,11 @@
-# Package receipt — moredragoneggs 0.2.3
+# Package receipt — moredragoneggs 0.2.4
 
 | field | value |
 |---|---|
-| version | `0.2.3` |
+| version | `0.2.4` |
 | file | `moredragoneggs.hmod` |
-| bytes | 21,560 |
-| sha256 | `736db39c6617225afa6ea256f2564a0ccf3ca40093c63854bd3f284ae156e5f5` |
+| bytes | 21,962 |
+| sha256 | `d61456a99fd7cfbcf1cfcd301edae5a4ec7afb44008f0bb17a5ea9e56447da3f` |
 | source | this tag — the tree here is the source that produced the archive |
 | game | 26.3 |
 | horizon | `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` |

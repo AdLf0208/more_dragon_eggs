@@ -12,7 +12,7 @@
 # (ARCHITECTURE.md §8); `LICENSE` and `LICENSE-NOTICE.md` travel inside the package.
 id = "moredragoneggs"
 name = "More Dragon Eggs"
-version = "0.2.3"
+version = "0.2.4"
 description = """Vanilla places a dragon egg on the first ender-dragon kill only; this mod places one at
 the End exit podium on every kill after the first. With spawn_head = true in config/moredragoneggs.conf
 it also puts a dragon wall head beside the podium, facing the nearest player, on every kill."""
