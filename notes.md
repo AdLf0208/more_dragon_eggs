@@ -4,7 +4,8 @@ Ported from **More Dragon Eggs 5.0** (mod id `moredragoneggs`, `Darkere/moredrag
 `450678c`, Minecraft 1.21.1 NeoForge). The port targets Horizon 26.3 at the mod SDK
 **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
 `api = "0.2"`, package format 6), re-cut as **0.2.1** on 2026-12-11 (see
-[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The earlier pin
+[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)) and extended as **0.2.2** on
+2026-12-11 with the restored logger (see [Logger (0.2.2)](#logger-022-2026-12-11)). The earlier pin
 `0b14f8acfd97fa2c750e42795249dcc981178ca4` is retired (its assets answer 404); every 0.2.0 pin
 reference below is historical. Clean-room Rust rewrite from the mod's behaviour; what the mod
 does and its evidence are in [`FINDINGS.md`](FINDINGS.md).
@@ -25,13 +26,15 @@ container to the flat SDK package — see [`## Migration to the SDK format`](#mi
 (sha256 `4e4c896c720a63ea89188c04a6ced3f5a383ae8b9733c6424f7e98c5365c2f59`), including the file
 inside the built package.
 
-Status: `ported` for 0.2.1. The behaviour is complete and unit-verified (21 tests), the package
+Status: `ported` for 0.2.2. The behaviour is complete and unit-verified (26 tests), the package
 passes the registry `check` and `fits`, and **the in-game e2e has now been re-run at pin
 `11cd443`** on a launcher-built game: both kill paths proven in game in both modes (see
 [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The no-in-game-run gap that held
-0.2.0 at `ported-partial` is closed; the observability gaps in [Gaps](#gaps) (no logger,
-best-effort counter write) remain open and are not behaviour gaps. The 0.1.0 in-game run at the
-bottom is historical evidence for the behaviour at its old pin.
+0.2.0 at `ported-partial` is closed, and 0.2.2 closes the no-logger gap the same way (the
+0.1.0 config/world/kill diagnostics restored through `Messages::console_log`, parsed from the
+game log in every leg — see [Logger (0.2.2)](#logger-022-2026-12-11)). The remaining
+observability gap in [Gaps](#gaps) (best-effort counter write) is not a behaviour gap. The
+0.1.0 in-game run at the bottom is historical evidence for the behaviour at its old pin.
 
 ## Approach (from the pin's `docs/modpacks.md`)
 
@@ -92,11 +95,13 @@ enum-order ties and north fallback, `getClockWise`), the head's descent to bedro
 four-try head planner (air, skip one bedrock, blocked → clockwise, none). The glue only reads the
 level and writes two blocks.
 
-Glue tests live in `src/support.rs` (8): the first sight seeds the counter, a world whose first
+Glue tests live in `src/support.rs` (13): the first sight seeds the counter, a world whose first
 kill predates the port seeds one, a fight that cannot answer still counts as presence, a dragon
 that stays is not a kill, a dragon that leaves under a player is exactly one kill, a dragon that
 leaves with nobody watching is not a kill, a dragon seen before the level emptied is not one
-either, and a respawned dragon arms the next kill.
+either, a respawned dragon arms the next kill, and the five logger rules of 0.2.2 (config/world/
+kill line formats, another mod's config queues nothing, our config queues exactly one line
+once — see [Logger (0.2.2)](#logger-022-2026-12-11)).
 
 ## State and config
 
@@ -136,9 +141,11 @@ either, and a respawned dragon arms the next kill.
    e2e marker is therefore stone, which every definition counts (egg at marker+1, y=67); the
    port still defers to `surface_heights` either way, so its cell is the engine's by
    construction.
-5. **No logging.** 0.1.0 wrote `log::info!/warn!` lines for the config, the world and each kill.
-   A native mod may not add a crate and the SDK exports no logger, so those diagnostics are
-   dropped (recorded under Gaps).
+5. **Logging restored in 0.2.2; the warn lines are not.** 0.1.0 wrote `log::info!/warn!` lines
+   for the config, the world and each kill. At `11cd443` the SDK does export a logger
+   (`Messages::console_log`), so the three info diagnostics are restored (see
+   [Logger (0.2.2)](#logger-022-2026-12-11)); 0.1.0's warn lines (unwritable config/state,
+   refused `set_block`, no podium floor) are not — they are the next gap in [Gaps](#gaps).
 6. **The head is placed in the same pass** as the egg rather than via upstream's 0-tick
    `TickTask`; the cell and the facing are the same.
 7. **A `/summon`ed dragon counts as a kill** where the engine's `dragon_killed` would not run for
@@ -150,7 +157,7 @@ either, and a respawned dragon arms the next kill.
 | Gap | What it costs | Shape of the fix |
 |---|---|---|
 | ~~**No in-game run for 0.2.0.**~~ **Closed at `11cd443` (0.2.1).** The recut ran `tools/e2e.sh` on a launcher-built game (`ports/tools/launcher-game.sh build moredragoneggs`, slot-leased): MODE=default and MODE=head PASS + EXIT:0 on both kill paths, SELFTEST=1 FAIL + EXIT:1, and the CONTROL_GAME (unmodified) leg placed no second-kill egg. Transcripts: `../_shared/evidence/moredragoneggs/repin-11cd443/e2e-*-11cd443.log`. See [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11). | — (closed) | — |
-| **No logger.** Config, world and kill lines of 0.1.0 have no route to the player. | A misconfigured file is silent; the counter is the only observable state. | Read the state file, or a future SDK logging API. |
+| ~~**No logger.**~~ **Closed at `11cd443` (0.2.2).** `Messages::console_log` exists at this pin; the config, world and kill lines are restored and parsed from the game log in every e2e leg (`../_shared/evidence/moredragoneggs/logger/e2e-*-logger.log`). See [Logger (0.2.2)](#logger-022-2026-12-11). | — (closed) | — |
 | **`acquire`-level error detail is invisible.** `set_block` returning `Ok(false)`/`Err` is ignored. | A refused write (unloaded chunk, out-of-height) leaves no egg and no message. | The same: a logger, or a readout command. |
 | **The counter's write is best-effort.** A failed `world_data_files().write` is not retried. | A world whose data folder is read-only counts kills but loses them on restart. | Retry at the next kill; the fight's own flag still seeds a fresh world correctly. |
 | **Config reload is file-driven only.** `config_reloading` fires when the game polls the file (once a second); there is no `/reload` hook for a mod's own file. | Upstream reloads on a datapack reload; here a second's delay is possible. | Nothing to do; it is the SDK's documented behaviour. |
@@ -405,16 +412,17 @@ block, fails one of the two assertions. The first-kill *vanilla* egg cannot disc
 ## Files
 
 ```
-horizon-mod.toml          the only manifest: id, version 0.2.1, api 0.2, side both, [native] pins (11cd443)
+horizon-mod.toml          the only manifest: id, version 0.2.2, api 0.2, side both, [native] pins (11cd443)
 Cargo.toml                one crate; the only dependency is horizon-mod-api from .horizon/sdk/
 src/lib.rs                the one #[mod_api::horizon_mod] impl Hooks: 6 methods
-src/support.rs            the glue + 8 tests
+src/support.rs            the glue + 13 tests (8 kill watch, 5 logger)
 src/runtime.rs            the pure engine + 13 tests, byte-identical to the retired bundle
 LICENSE, LICENSE-NOTICE.md, README.md, AGENTS.md, .gitignore
 FINDINGS.md, REPIN-AUDIT.md, notes.md
 tools/e2e.sh              fail-capable scenario (GAME=, MODE=default|head, SELFTEST=1,
-                          CONTROL_GAME=); run green at 11cd443 in the recut below
-moredragoneggs.hmod       the deliverable: 18,551 B, sha256 27c32a45…3035, 9 entries
+                          CONTROL_GAME=); run green at 11cd443 in the recut and logger slices
+                          below (logger assertions parse the game log's latest.log)
+moredragoneggs.hmod       the deliverable: 20,587 B, sha256 6ea116eb…5eb, 9 entries
 ```
 
 No `assets/` or `data/`: the egg and the wall head are vanilla 26.3 states.
@@ -520,19 +528,110 @@ wrong config root), `e2e-*-first-pass.log` (passing runs before the final harnes
 > with `SELFTEST=1` inverting to FAIL/EXIT:1 and the unmodified control game placing no
 > second-kill egg. Local-only until the maintainer approves publishing.
 
+## Logger (0.2.2, 2026-12-11)
+
+The no-logger gap closed at pin `11cd443`: the SDK surface does carry a logging route. The
+0.1.0 diagnostics (config, world, kill — formats recovered from
+`../_shared/evidence/moredragoneggs/retired-hnmod-0.1.0/mixins/moredragoneggs/support.rs:76-80,108-112,184,271`)
+are restored through it and parsed verbatim from the game log in every e2e leg. Evidence:
+`../_shared/evidence/moredragoneggs/logger/` (`sdk-*.log`, `e2e-*-logger.log`,
+`launcher-build.log`, `verify-sdk-package.log`; the first combined run's harness-bug attempts
+are kept as `e2e-*-attempt-bootcount.log` — see the harness note below).
+
+### Route verdicts (grepped at `11cd443`, `ports/_shared/sdk/11cd443/crates/horizon-mod-vocab/src/`)
+
+| Route | Verdict |
+|---|---|
+| `Messages::console_log(mod_id, level, line)` (`host/services.rs:287-298`; types `command/console.rs:7-27`) | **Present — chosen.** Server console + log, Info/Warn/Error, host-prefixed `[mod_id] ` (`services.rs:277-279`), one call = one line. World-phase only (`services.rs:21`; `world/phase.rs:267-288`). |
+| `Messages::broadcast(Text)` (`host/services.rs:269-275`) | Present, but player chat + log, not a log diagnostic. Not used. |
+| `PlayerRef::tell` (`host/players.rs:697`) | Present, per-player; boot lines fire before anyone joins (`hooks/server_started.rs:6-9`). Not used. |
+| `ClientHost::send_chat` (`host/network.rs:53`) | Client-side send-as-player. Wrong side. Not used. |
+| `log` crate (0.1.0's route) | Unavailable: R9 allows only the `horizon-mod-api` dependency. |
+
+Phase shape: `config_loading` runs in `ModPhase::Config`
+(`crates/horizon-client/src/game/modding/native_configs.rs:308-316` at the pin), where
+World-only `console_log` may not run, so `config_loaded` **queues** its line and
+`server_started` / `level_tick_post` drain the queue (then emit in World phase). A config
+reload during play therefore logs at the next level pass.
+
+### Line formats (host adds `[moredragoneggs] `; adaptations recorded)
+
+| Moment | Line | 0.1.0 source / adaptation |
+|---|---|---|
+| Config read | `config moredragoneggs.conf (spawn_head={true\|false})` | `config {path} (spawn_head={})` — `<file>` is the SDK's registered name (`game.rs:284-286`), not a full path |
+| World open | `world opened (state: None)` / `(state: Some(n))` | `world {path} (state: {:?})` — `server_started` names no path, so `world opened` marks the moment |
+| Every kill | `dragon kill kills={n}` + `: egg at [x, y, z]` / `: dragon head at [x, y, z] facing {dir}` | Egg line `dragon kill {n}: egg at {top:?}` + separate head line; extended to **every** kill (0.1.0 logged nothing on a first kill with `spawn_head=false`) so the counter is always observable |
+
+Rules as unit tests (5 new, 26 total): resolved `spawn_head` false/true in the config line;
+`None`/`Some(2)` in the world line; kills=1 bare, kills=2 egg, kills=1 head, kills=2 egg+head;
+another mod's config queues nothing and changes nothing; our config read queues exactly one
+line exactly once. Red first: the stubs did not compile (`ConfigFile` is non-exhaustive,
+`game.rs:279` — tests now call `Core::config_seen`, the fields `config_loaded` forwards) and
+returned empty lines (`sdk-test-red.log`, EXIT:101) → green 26/26 (`sdk-test.log`, EXIT:0).
+
+Glue only: `Core.pending`, `config_seen`, `new_world(host)` reading the stored counter,
+`Plan.line` from `kill_log_line(after_kill(count), egg_cell, head)` (a kill now always returns
+a plan, even with no egg/head to write; a podium read failure still returns none, as before),
+`place()` returning the line, `emit()` calling `console_log` per line. `src/runtime.rs`
+byte-identical (sha256 `4e4c896c…5c2f59`, packed and on disk).
+
+### Ladder at 11cd443 (slot-leased, `BUILD_LOCAL=1` for the SDK-local steps, `CARGO_INCREMENTAL=0`)
+
+| Step | Result |
+|---|---|
+| `cargo test --offline` | **26 passed**, 0 failed (`sdk-test.log`, EXIT:0) |
+| `cargo clippy --all-targets --offline -- -D warnings` + `cargo fmt --check` | exit 0 (`sdk-fmt-clippy-test.log`) |
+| `rm -f Cargo.lock && cargo horizon-mod build` ×2 | byte-identical (`sdk-build.log`, CMP-IDENTICAL); no `Cargo.lock` packed (9 entries) |
+| `cargo horizon-mod check` | `moredragoneggs 0.2.2 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, **20,587 B**, sha256 `6ea116ebfed40481394fa9d72cef9f551d08cad082461d65bd1868256f46e5eb`, CHECK-EXIT:0 (`sdk-check-fits.log`) |
+| `cargo horizon-mod fits … --build 11cd4438…` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `11cd443  made for`, FITS-EXIT:0 |
+| `verify-sdk-package` | 1/1 verified (`verify-sdk-package.log`) |
+
+Package: `moredragoneggs.hmod` — **20,587 B**, sha256
+`6ea116ebfed40481394fa9d72cef9f551d08cad082461d65bd1868256f46e5eb`, 9 entries, reproducible.
+Publishable: yes, subject to maintainer approval (MIT, rank 0; local-only until approved, §8).
+This slice publishes nothing (the orchestrator appends 0.2.2 to PR #1975).
+
+### In-game legs (launcher-built game, `build-slot.sh e2e`, `--headless` — parsed log lines, no screenshot)
+
+| Leg (log) | Parsed verdicts |
+|---|---|
+| MODE=default + CONTROL (`e2e-default-logger.log`) **PASS + EXIT:0** | Boot: `[13:34:34] [Server thread/INFO]: [moredragoneggs] config moredragoneggs.conf (spawn_head=false)` (log line 15), `[moredragoneggs] world opened (state: None)` (line 16); a reload re-logs the config line. No-kill pass: `0 kill lines with the dragon present`. Kill 1: `[moredragoneggs] dragon kill kills=1`. Kill 2 (natural): `[moredragoneggs] dragon kill kills=2: egg at [0, 67, 0]` — log lines kills=1 at 28, kills=2 at 89 (in order). Kill 3 (reset): 3 kill lines total. CONTROL: unmodified game, `control log: 0 [moredragoneggs] lines`, no second egg. |
+| MODE=head (`e2e-head-logger.log`) **PASS + EXIT:0** | Boot config `spawn_head=true` after the placement reload; kill 1: `dragon kill kills=1: dragon head at [0, 65, 1] facing south`; kill 2: `dragon kill kills=2: egg at [0, 66, 0], dragon head at [0, 65, 1] facing south` (lines 27 < 90); kill 3: fresh head, 3 kill lines. |
+| SELFTEST=1 (`e2e-default-selftest-logger.log`) **FAIL + EXIT:1** | `FAIL: SELFTEST: the kills=2 line appeared as it should, so the inverted kill-count assertion fails here` — the scenario can fail on the **line**, not only on the egg. |
+
+Harness note (first combined run, kept as `e2e-*-attempt-bootcount.log`): the no-kill-silence
+assertion failed on `kill_lines` echoing `0\n0` (`grep -c` exits 1 on no match, so `|| echo 0`
+doubled it); the game logs themselves held 0 kill lines. Fixed in `tools/e2e.sh::kill_lines`
+(`|| true`), assertions unchanged, all legs then green above.
+
+### Changelog (0.2.2, for the submission PR)
+
+> **Logger restored at SDK `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`.** The 0.1.0 diagnostics
+> return through `Messages::console_log`: config read (`config moredragoneggs.conf
+> (spawn_head=…)`), world open (`world opened (state: …)`), and every kill counted
+> (`dragon kill kills=1`, then `kills=2: egg at […], dragon head at […] facing south` in head
+> mode), each prefixed `[moredragoneggs] ` in the server log. Config lines queue outside the
+> World phase and drain at `server_started`/`level_tick_post`. Proven in game on a
+> launcher-built game in both modes and both kill paths, with a silent no-kill pass, an
+> inverted SELFTEST (FAIL/EXIT:1), and a CONTROL game whose log holds no mod line.
+> `src/runtime.rs` byte-identical; 26 unit tests. Local-only until maintainer approval.
+
 ## Next slice
 
-Next recorded gap, in table order after the now-closed in-game-run gap: **“No logger. Config,
-world and kill lines of 0.1.0 have no route to the player.”** (see [Gaps](#gaps)). Proposal: at
-the then-current pin, grep the SDK surface (`surface.json` / `api-source`) for a logging
-capability first; if one exists, restore the three 0.1.0 diagnostics (config loaded
-`spawn_head=…`, world seeded `kills=…`, kill counted with egg/head outcome) through it, with a
-fail-capable in-game assertion — boot, kill twice, assert the parsed lines carry `kills=1` then
-`kills=2` (and no line on a no-kill pass). If the surface has no logger, stop and record
-`blocked(no SDK logging API)` for that row instead of faking output; the state-file readback
-remains the observable. The following gaps in order are the `set_block` error-detail row and
-the best-effort counter-write row; the summoned-dragon row stays blocked on a `DragonRef`
-fight-dragon predicate.
+Next recorded gap, in table order after the now-closed logger gap: **“`acquire`-level error
+detail is invisible. `set_block` returning `Ok(false)`/`Err` is ignored.”** plus its sibling
+**“The counter's write is best-effort.”** (see [Gaps](#gaps)). Proposal: wire both silent
+failures through the now-proven `console_log` route as Warn lines (0.1.0's shapes:
+`could not place {name} at {pos:?}`, `write {path}: {error}`), with pure line-format unit
+tests first (TDD red), then a fail-capable in-game leg: after boot, make the state folder
+read-only (`chmod` on the discovered `horizon-mod-data/moredragoneggs/` dir), kill the dragon
+with `/kill @e[type=minecraft:ender_dragon]`, and assert the parsed game-log line
+`[moredragoneggs] could not write … state.tsv …` appears while the egg/head placement still
+lands; restore writability and assert the next kill logs clean again. Fits the `logic` tier
+(server glue only, no new hooks). The `set_block`-refusal warn shares the line format; a
+forced refusal leg is included only if a refusal can be produced deterministically headless,
+else it is unit-proven and recorded. The summoned-dragon row stays
+`blocked(no DragonRef fight-dragon predicate)`.
 
 ## Skills / references used
 
@@ -551,5 +650,12 @@ fight-dragon predicate.
   `unwrap` in glue; `cargo fmt --check` + `clippy -D warnings`), `rust-port` (reading the Java
   behaviour rather than its structure). The recut changed no Rust, so `rust-best-practices` was
   loaded and applied to re-verifying the untouched ladder only.
+- Superpowers (0.2.2 logger): `using-superpowers`, `writing-plans`, `test-driven-development`
+  (red stubs → the `config_seen` compile fix → 26 green), `systematic-debugging` (the Config-phase
+  queue design from the pin's phase test; the harness `grep -c` double-zero), 
+  `verification-before-completion` (both gates re-run exit 0 before recording).
+- Beautiful Rust (0.2.2 logger): `rust-best-practices` (pure line rules in glue tests, `mem::take`
+  drain, no `unwrap`), `rust-review` (route/phase audit before wiring), `rust-port` (0.1.0 line
+  formats as the spec, adaptations recorded).
 
-Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review, rust-port

@@ -16,8 +16,8 @@
 //! that closes with nobody in it removes the dragon too, which is why a pass with no player is not
 //! a kill.
 use mod_api::{
-    BlockUpdateFlags, Config, ConfigFile, ConfigKind, ConfigPath, EntityRef, Heightmap, Host,
-    LevelRef, PlayerRef, ServerHost,
+    BlockUpdateFlags, Config, ConfigFile, ConfigKind, ConfigPath, ConsoleLevel, EntityRef,
+    Heightmap, Host, LevelRef, PlayerRef, ServerHost,
 };
 
 use crate::runtime;
@@ -32,6 +32,9 @@ const ENDER_DRAGON: &str = "minecraft:ender_dragon";
 pub struct Core {
     config: runtime::Config,
     fight: Fight,
+    /// Diagnostic lines formed outside the World phase (the config read), drained by the next
+    /// World-phase hook, which is where `console_log` may run.
+    pending: Vec<String>,
 }
 
 /// What one End pass decides, from the level and the watch.
@@ -83,6 +86,8 @@ impl Fight {
 pub struct Plan {
     egg: Option<[i32; 3]>,
     head: Option<([i32; 3], &'static str)>,
+    /// The kill diagnostic for this kill, emitted after the writes.
+    line: String,
 }
 
 impl Core {
@@ -99,10 +104,18 @@ impl Core {
 
     /// A registered config was read. Every mod hears every config, so the owner is checked.
     pub fn config_loaded(&mut self, file: &ConfigFile) {
-        if file.mod_id != ID {
+        self.config_seen(&file.mod_id, &file.file, &file.text);
+    }
+
+    /// A config read by owner, name and text (the fields [`Self::config_loaded`] forwards) — the
+    /// shape the tests can build, since `ConfigFile` is non-exhaustive. Ours queues its
+    /// diagnostic; another mod's queues nothing and changes nothing.
+    fn config_seen(&mut self, mod_id: &str, file: &str, text: &str) {
+        if mod_id != ID {
             return;
         }
-        self.config = runtime::parse_config(&file.text);
+        self.config = runtime::parse_config(text);
+        self.pending.push(config_log_line(file, &self.config));
     }
 
     /// A `Server` config was dropped as its server stopped: the next world reads it again.
@@ -112,9 +125,11 @@ impl Core {
         }
     }
 
-    /// A world opened: the watch starts over (a new dragon, a new counter).
-    pub fn new_world(&mut self) {
+    /// A world opened: the watch starts over (a new dragon, a new counter), and the world
+    /// diagnostic names the counter the save already holds (`None` on a fresh one).
+    pub fn new_world(&mut self, host: &dyn ServerHost) {
         self.fight = Fight::default();
+        self.pending.push(world_log_line(read_store(host)));
     }
 
     /// One End pass: seed the counter on the first sight of the dragon, and on the kill edge resolve
@@ -152,25 +167,26 @@ impl Core {
         // kills is honoured, and a missing file counts as zero.
         let count = read_store(host).unwrap_or(0);
         let egg = runtime::places_egg(count);
-        write_store(host, runtime::after_kill(count));
+        let after = runtime::after_kill(count);
+        write_store(host, after);
         let top = podium_top(host, dimension)?;
         let head = if self.config.spawn_head {
             head_spot(host, level, players, top)
         } else {
             None
         };
-        if !egg && head.is_none() {
-            return None;
-        }
+        let egg_cell = egg.then_some(top);
         Some(Plan {
-            egg: egg.then_some(top),
+            line: kill_log_line(after, egg_cell, head),
+            egg: egg_cell,
             head,
         })
     }
 }
 
-/// Writes a resolved plan with `setBlockAndUpdate`'s flags (`UPDATE_ALL`).
-pub fn place(host: &mut dyn ServerHost, level: LevelRef, plan: Plan) {
+/// Writes a resolved plan with `setBlockAndUpdate`'s flags (`UPDATE_ALL`) and returns its
+/// diagnostic line for the caller to emit once the writes are done.
+pub fn place(host: &mut dyn ServerHost, level: LevelRef, plan: Plan) -> String {
     let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
     if let Some(pos) = plan.egg
         && let Some(state) = host.block_state_id(runtime::DRAGON_EGG)
@@ -182,6 +198,16 @@ pub fn place(host: &mut dyn ServerHost, level: LevelRef, plan: Plan) {
         if let Some(state) = host.block_state_id(&name) {
             let _ = level.set_block(&mut *host, pos, state, flags);
         }
+    }
+    plan.line
+}
+
+/// Writes diagnostic lines to the server console and its log, each prefixed by the host with
+/// `[moredragoneggs] ` (`Messages::console_log`). A refusal (none for this mod's id) drops the
+/// line; diagnostics never fail the game.
+pub fn emit(host: &dyn ServerHost, lines: &[String]) {
+    for line in lines {
+        let _ = host.messages().console_log(ID, ConsoleLevel::Info, line);
     }
 }
 
@@ -296,9 +322,59 @@ fn write_store(host: &dyn ServerHost, count: u32) {
         .write(&path, runtime::format_store(count).as_bytes());
 }
 
+/// The 0.1.0 config diagnostic, restored: `[moredragoneggs] config <file> (spawn_head=<v>)`
+/// (the host adds the `[moredragoneggs] ` prefix, so the line starts at `config`; `<file>` is
+/// the registered name the SDK reports, where 0.1.0 printed the config dir's full path).
+pub fn config_log_line(file: &str, config: &runtime::Config) -> String {
+    format!("config {file} (spawn_head={})", config.spawn_head)
+}
+
+/// The 0.1.0 world diagnostic, restored in shape: `[moredragoneggs] world opened (state:
+/// <stored>)`, where `<stored>` is the counter's `Debug` — `None` on a fresh save, `Some(n)`
+/// after kills. 0.1.0 printed the world path after `world`; the SDK's `server_started` names
+/// no path, so the line starts `world opened` (the moment it marks).
+pub fn world_log_line(stored: Option<u32>) -> String {
+    format!("world opened (state: {stored:?})")
+}
+
+/// The 0.1.0 kill diagnostic, restored and extended to every kill: the counter after this
+/// kill (`kills=<n>`), the egg cell when an egg is placed, the head cell/facing when one is.
+/// 0.1.0 logged only the egg line (`dragon kill <n>: egg at <pos>`) and a separate head line,
+/// and nothing on a first kill with `spawn_head=false`; every kill now counts in the line, so
+/// the first kill reads `dragon kill kills=1`.
+pub fn kill_log_line(
+    count: u32,
+    egg: Option<[i32; 3]>,
+    head: Option<([i32; 3], &'static str)>,
+) -> String {
+    let mut line = format!("dragon kill kills={count}");
+    match (egg, head) {
+        (Some(egg), Some((pos, facing))) => {
+            line.push_str(&format!(
+                ": egg at {egg:?}, dragon head at {pos:?} facing {facing}"
+            ));
+        }
+        (Some(egg), None) => line.push_str(&format!(": egg at {egg:?}")),
+        (None, Some((pos, facing))) => {
+            line.push_str(&format!(": dragon head at {pos:?} facing {facing}"));
+        }
+        (None, None) => {}
+    }
+    line
+}
+
+impl Core {
+    /// Diagnostic lines queued outside the World phase (the config read), drained by the
+    /// next World-phase hook, which is where `console_log` may run.
+    pub fn take_pending(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending)
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Edge, Fight};
+    use super::super::runtime;
+    use super::{Core, Edge, Fight, config_log_line, kill_log_line, world_log_line};
 
     #[test]
     fn the_first_sight_seeds_the_counter() {
@@ -377,5 +453,70 @@ mod tests {
         // The respawn: a dragon again, and the counter is seeded already.
         assert_eq!(fight.observe(true, Some(true), 1), Edge::Nothing);
         assert_eq!(fight.observe(false, None, 1), Edge::Killed);
+    }
+
+    #[test]
+    fn the_config_line_names_the_resolved_value() {
+        assert_eq!(
+            config_log_line("moredragoneggs.conf", &runtime::Config::default()),
+            "config moredragoneggs.conf (spawn_head=false)"
+        );
+        assert_eq!(
+            config_log_line("moredragoneggs.conf", &runtime::Config { spawn_head: true }),
+            "config moredragoneggs.conf (spawn_head=true)"
+        );
+    }
+
+    #[test]
+    fn the_world_line_names_the_stored_state() {
+        assert_eq!(world_log_line(None), "world opened (state: None)");
+        assert_eq!(world_log_line(Some(2)), "world opened (state: Some(2))");
+    }
+
+    #[test]
+    fn the_kill_line_counts_every_kill_and_names_its_outcome() {
+        // First kill: counted, no egg (vanilla's egg is vanilla's), no head configured.
+        assert_eq!(kill_log_line(1, None, None), "dragon kill kills=1");
+        // Second kill: the port's egg at the heightmap cell.
+        assert_eq!(
+            kill_log_line(2, Some([0, 67, 0]), None),
+            "dragon kill kills=2: egg at [0, 67, 0]"
+        );
+        // Head mode, first kill: no egg, but the head is placed.
+        assert_eq!(
+            kill_log_line(1, None, Some(([0, 65, 1], "south"))),
+            "dragon kill kills=1: dragon head at [0, 65, 1] facing south"
+        );
+        // Head mode, later kill: both, in the 0.1.0 shapes.
+        assert_eq!(
+            kill_log_line(2, Some([0, 66, 0]), Some(([0, 65, 1], "south"))),
+            "dragon kill kills=2: egg at [0, 66, 0], dragon head at [0, 65, 1] facing south"
+        );
+    }
+
+    #[test]
+    fn a_no_kill_pass_queues_no_kill_line() {
+        // Nothing pending by default, and another mod's config queues nothing either.
+        let mut core = Core::default();
+        assert!(core.take_pending().is_empty());
+        core.config_seen("someothermod", "other.conf", "spawn_head = true\n");
+        assert!(core.take_pending().is_empty());
+        assert!(!core.config.spawn_head);
+    }
+
+    #[test]
+    fn our_config_read_queues_one_line_once() {
+        let mut core = Core::default();
+        core.config_seen(
+            "moredragoneggs",
+            "moredragoneggs.conf",
+            "spawnHead = true\n",
+        );
+        assert_eq!(
+            core.take_pending(),
+            ["config moredragoneggs.conf (spawn_head=true)"]
+        );
+        // Drained: a second drain (the next World-phase hook) emits nothing again.
+        assert!(core.take_pending().is_empty());
     }
 }

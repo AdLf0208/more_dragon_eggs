@@ -32,6 +32,13 @@
 #   SELFTEST=1 ...                                  # asserts the opposite: the run MUST exit 1
 #   CONTROL_GAME=/path/to/unmodified/horizon-client # extra leg: no port, no second-kill egg
 #
+# Logger legs (0.2.2): the 0.1.0 diagnostics restored through `Messages::console_log` land in the
+# game's latest.log prefixed `[moredragoneggs] `. This script asserts, parsed from that log:
+# the boot config/world lines verbatim; no kill line on a no-kill pass (dragon present, ticks
+# running); `dragon kill kills=1` on kill 1 then `dragon kill kills=2: egg at [...]` on kill 2,
+# first occurrences in that order; SELFTEST=1 inverts the kills=2 line (FAIL/EXIT:1); and the
+# CONTROL_GAME leg's log holds no `[moredragoneggs]` line at all.
+#
 # The pin already places vanilla's first-kill egg on the podium; upstream More Dragon Eggs adds an
 # egg at the same heightmap position on every LATER kill (and, with spawnHead, a wall head on every
 # kill). So the run:
@@ -113,6 +120,38 @@ discover_state() {
     DISCOVERED_STATE=$(find "$SCRATCH" -path '*horizon-mod-data/moredragoneggs/state.tsv' 2>/dev/null | head -1)
     echo "discovered state file: ${DISCOVERED_STATE:-none} (all: $(find "$SCRATCH" -path '*horizon-mod-data/moredragoneggs/state.tsv' 2>/dev/null | tr '\n' ' '))"
     [ -n "$DISCOVERED_STATE" ] || fail "no horizon-mod-data/moredragoneggs/state.tsv under $SCRATCH"
+}
+# The game's own log, where `console_log` lines land (`[moredragoneggs] ...`). Its root is a
+# launcher-build detail (cleanup copies $SCRATCH/game/logs/latest.log), so discover it.
+game_log() { find "$SCRATCH" -name latest.log 2>/dev/null | head -1; }
+# Poll the game log for a fixed string (the mod emits at the level pass; the line may land a
+# tick after the blocks are readable). Echoes the matching lines (first 3) for the transcript.
+wait_log_line() {
+    local needle=$1 tries=${2:-60} f="" n=0
+    while [ "$n" -lt "$tries" ]; do
+        f=$(game_log)
+        if [ -n "$f" ] && grep -qF "$needle" "$f" 2>/dev/null; then
+            echo "log line ($needle): $(grep -F "$needle" "$f" | head -3 | tr '\n' '|')"
+            return 0
+        fi
+        ctl wait 20 >/dev/null
+        n=$((n + 1))
+    done
+    echo "last log tail (${f:-none}): $(tail -5 "$f" 2>/dev/null | tr '\n' '|')"
+    return 1
+}
+kill_lines() {
+    local f n=0
+    f=$(game_log)
+    # grep -c prints the count (0 included) but exits 1 on no match; `|| true` keeps that 0
+    # from also echoing a second line (a "0\n0" once failed the no-kill-silence assertion).
+    [ -n "$f" ] && n=$(grep -cF '[moredragoneggs] dragon kill kills=' "$f" 2>/dev/null || true)
+    echo "${n:-0}"
+}
+first_line_no() { # fixed needle -> first matching line number in the game log (0 if absent)
+    local f
+    f=$(game_log)
+    [ -n "$f" ] && grep -nF "$1" "$f" 2>/dev/null | head -1 | cut -d: -f1 || echo 0
 }
 kill_count() {
     local f
@@ -311,6 +350,20 @@ main_leg() {
     place_config "$([ "$MODE" = head ] && echo true || echo false)"
     prepare_end
 
+    echo "== logger boot lines: config + world parsed from the game log; silence before any kill =="
+    wait_log_line '[moredragoneggs] world opened (state: None)' 60 \
+        || fail "no 'world opened (state: None)' line in the game log"
+    if [ "$MODE" = head ]; then
+        wait_log_line '[moredragoneggs] config moredragoneggs.conf (spawn_head=true)' 60 \
+            || fail "no spawn_head=true config line in the game log"
+    else
+        wait_log_line '[moredragoneggs] config moredragoneggs.conf (spawn_head=false)' 60 \
+            || fail "no spawn_head=false config line in the game log"
+    fi
+    echo "boot line numbers in game log: config=$(first_line_no 'config moredragoneggs.conf') world=$(first_line_no 'world opened')"
+    [ "$(kill_lines)" = 0 ] || fail "a kill line appeared before any kill (a no-kill pass must emit none)"
+    echo "no-kill pass silent: 0 kill lines with the dragon present and ticks running"
+
     echo "== kill 1: vanilla's egg, our first kill; no PORT egg, head only in MODE=head =="
     kill_dragon
     wait_egg 60 || fail "the first kill's vanilla egg never appeared"
@@ -318,6 +371,13 @@ main_leg() {
     echo "first-kill (vanilla) egg at y=$EGG"
     echo "state after kill 1: $(kill_count)"
     [ "$(kill_count)" = $'kills\t1' ] || fail "expected one kill in the state file, got '$(kill_count)'"
+    if [ "$MODE" = head ]; then
+        wait_log_line "[moredragoneggs] dragon kill kills=1: dragon head at [0, $((EGG - 1)), 1] facing south" 60 \
+            || fail "no kills=1 head line in the game log after kill 1"
+    else
+        wait_log_line '[moredragoneggs] dragon kill kills=1' 60 \
+            || fail "no kills=1 line in the game log after kill 1"
+    fi
     HEADS=$(head_count)
     echo "dragon wall heads after kill 1: $HEADS"
     if [ "$MODE" = head ]; then
@@ -350,13 +410,13 @@ main_leg() {
     [ "$MODE" = head ] && tp_south
     kill_dragon_natural
     if [ "$SELFTEST" = 1 ]; then
-        # Inverted on purpose: a healthy mod places the egg here, so this leg must FAIL.
-        # The dragon is already removed (kill_dragon_natural polled for it); wait a little
-        # past the kill edge so a healthy mod's egg is certainly placed before reading.
-        ctl wait 60
-        CONTROL=$(egg_y)
-        [ -z "$CONTROL" ] || fail "SELFTEST: the port placed the second-kill egg as it should, so the inverted assertion fails here"
-        echo "SELFTEST: no egg after kill 2 (an unhealthy run)"
+        # Inverted on purpose: a healthy mod logs `kills=2` here (and places the egg), so this
+        # leg must FAIL on the kill-count line assertion. The dragon is already removed
+        # (kill_dragon_natural polled for it); poll the game log for the line it must contain.
+        if wait_log_line '[moredragoneggs] dragon kill kills=2' 60; then
+            fail "SELFTEST: the kills=2 line appeared as it should, so the inverted kill-count assertion fails here"
+        fi
+        echo "SELFTEST: no kills=2 line after kill 2 (an unhealthy run)"
         exit 0
     fi
     wait_egg 60 || { ctl blocks 0 50 0 0 90 0 >&2; fail "no egg after the second kill"; }
@@ -368,6 +428,17 @@ main_leg() {
     fi
     echo "state after kill 2: $(kill_count)"
     [ "$(kill_count)" = $'kills\t2' ] || fail "expected two kills in the state file, got '$(kill_count)'"
+    if [ "$MODE" = head ]; then
+        wait_log_line "[moredragoneggs] dragon kill kills=2: egg at [0, $EGG, 0], dragon head at [0, $((EGG - 1)), 1] facing south" 60 \
+            || fail "no kills=2 egg+head line in the game log after kill 2"
+    else
+        wait_log_line "[moredragoneggs] dragon kill kills=2: egg at [0, $((EGG + 1)), 0]" 60 \
+            || fail "no kills=2 egg line in the game log after kill 2"
+    fi
+    K1=$(first_line_no 'dragon kill kills=1')
+    K2=$(first_line_no 'dragon kill kills=2')
+    echo "kill line numbers in game log: kills=1 at $K1, kills=2 at $K2"
+    [ "$K1" -gt 0 ] && [ "$K2" -gt "$K1" ] || fail "kill lines missing or out of order (kills=1 then kills=2 required)"
     HEADS=$(head_count)
     echo "dragon wall heads after kill 2: $HEADS"
     if [ "$MODE" = head ]; then
@@ -400,6 +471,9 @@ main_leg() {
     [ -z "$CONTROL" ] || { ctl blocks 0 50 0 0 90 0 >&2; fail "CONTROL FAILED: a state of 0 still placed an egg"; }
     echo "state after kill 3: $(kill_count)"
     [ "$(kill_count)" = $'kills\t1' ] || fail "expected the reset counter to record one kill, got '$(kill_count)'"
+    for _ in $(seq 60); do [ "$(kill_lines)" -ge 3 ] && break; ctl wait 20 >/dev/null; done
+    [ "$(kill_lines)" = 3 ] || fail "expected 3 kill lines after kill 3 (kills=1, kills=2, kills=1 again), got $(kill_lines)"
+    echo "kill lines after kill 3: 3 (the reset counter logs kills=1 again)"
     if [ "$MODE" = head ]; then
         HEADS=$(head_count)
         echo "dragon wall heads after kill 3: $HEADS"
@@ -434,7 +508,15 @@ control_leg() {
     second=$(egg_y)
     echo "control egg after kill 2: ${second:-none}"
     [ -z "$second" ] || { ctl blocks 0 50 0 0 90 0 >&2; fail "CONTROL FAILED: the unmodified game placed a second-kill egg"; }
-    echo "PASS: control - no port, no second-kill egg"
+    ctl wait 20 >/dev/null
+    local clog
+    clog=$(game_log)
+    echo "control game log: $clog"
+    [ -z "$clog" ] || { grep -F '[moredragoneggs]' "$clog" | head -3 >&2; }
+    [ -z "$clog" ] && fail "CONTROL FAILED: no game log found to check for mod lines"
+    grep -qF '[moredragoneggs]' "$clog" && fail "CONTROL FAILED: the unmodified game's log names the mod"
+    echo "control log: 0 [moredragoneggs] lines"
+    echo "PASS: control - no port, no second-kill egg, no mod log lines"
     ctl quit >/dev/null 2>&1 || true
 }
 

@@ -59,9 +59,15 @@ impl Hooks for Mod {
     }
 
     /// A world opened (the phase the retired bundle read as `WorldPhase::WorldOpenReady`): the
-    /// watch and the counter start over.
-    fn server_started(&self, _host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
-        self.core().new_world();
+    /// watch and the counter start over, and the queued config line and the world line are
+    /// written — `console_log` may run here (World phase), unlike in `config_loading`.
+    fn server_started(&self, host: &mut dyn ServerHost, _event: &mut ServerStartedEvent) {
+        let lines = {
+            let mut core = self.core();
+            core.new_world(&*host);
+            core.take_pending()
+        };
+        support::emit(&*host, &lines);
     }
 
     /// After a level's tick pass: the End's pass is where a completed kill is seen and counted, and
@@ -71,12 +77,17 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return;
         };
-        let plan = {
+        let (plan, pending) = {
             let mut core = self.core();
-            core.pass(&mut *host, event.level)
+            let plan = core.pass(&mut *host, event.level);
+            // A config reload queues its line outside the World phase; the next pass drains it.
+            let pending = core.take_pending();
+            (plan, pending)
         };
+        let mut lines = pending;
         if let Some(plan) = plan {
-            support::place(&mut *host, event.level, plan);
+            lines.push(support::place(&mut *host, event.level, plan));
         }
+        support::emit(&*host, &lines);
     }
 }
