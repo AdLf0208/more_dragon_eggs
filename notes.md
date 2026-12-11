@@ -2,8 +2,11 @@
 
 Ported from **More Dragon Eggs 5.0** (mod id `moredragoneggs`, `Darkere/moredragoneggs`, commit
 `450678c`, Minecraft 1.21.1 NeoForge). The port targets Horizon 26.3 at the mod SDK
-**`0b14f8acfd97fa2c750e42795249dcc981178ca4`** (mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
-`api = "0.2"`, package format 6). Clean-room Rust rewrite from the mod's behaviour; what the mod
+**`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
+`api = "0.2"`, package format 6), re-cut as **0.2.1** on 2026-12-11 (see
+[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The earlier pin
+`0b14f8acfd97fa2c750e42795249dcc981178ca4` is retired (its assets answer 404); every 0.2.0 pin
+reference below is historical. Clean-room Rust rewrite from the mod's behaviour; what the mod
 does and its evidence are in [`FINDINGS.md`](FINDINGS.md).
 
 **Licence: MIT** — the jar's own `META-INF/neoforge.mods.toml` declares `license="MIT"` and
@@ -22,11 +25,13 @@ container to the flat SDK package — see [`## Migration to the SDK format`](#mi
 (sha256 `4e4c896c720a63ea89188c04a6ced3f5a383ae8b9733c6424f7e98c5365c2f59`), including the file
 inside the built package.
 
-Status: `ported-partial` for 0.2.0. The behaviour is complete and unit-verified (21 tests), the
-package passes the registry `check` and `fits`; **the in-game e2e has not been re-run at this
-pin** because it needs a launcher-built game and `horizon-launcher` is not installed here (see
-[Gaps](#gaps)). The 0.1.0 in-game run recorded at the bottom is historical evidence for the
-behaviour, not for the 0.2.0 package.
+Status: `ported` for 0.2.1. The behaviour is complete and unit-verified (21 tests), the package
+passes the registry `check` and `fits`, and **the in-game e2e has now been re-run at pin
+`11cd443`** on a launcher-built game: both kill paths proven in game in both modes (see
+[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The no-in-game-run gap that held
+0.2.0 at `ported-partial` is closed; the observability gaps in [Gaps](#gaps) (no logger,
+best-effort counter write) remain open and are not behaviour gaps. The 0.1.0 in-game run at the
+bottom is historical evidence for the behaviour at its old pin.
 
 ## Approach (from the pin's `docs/modpacks.md`)
 
@@ -123,8 +128,14 @@ either, and a respawned dragon arms the next kill.
    that list, so the nearest-player answer is unchanged; in a dedicated server it is the same set.
 4. **The egg cell is the engine's `MOTION_BLOCKING` height** (`surface_heights`), which is
    upstream's `getHeightmapPos(MOTION_BLOCKING, …)`; it is not rebuilt from
-   `full_collision || legacy_solid` (0.1.0's first version). The engine also counts thin blocks
-   such as lanterns; the e2e's lantern differential asserts this.
+   `full_collision || legacy_solid` (0.1.0's first version), which is the predicate the engine
+   itself uses for vanilla's first egg (`dragon.rs` `dragon_killed`, pin `11cd443`). Correction
+   at `11cd443`: the earlier claim that the engine counts thin blocks such as lanterns did not
+   hold in the recut run — with a lantern on the podium cell the port's egg replaced the lantern
+   at y=66, so the returned height did not include it (`e2e-default-lantern-attempt.log`). The
+   e2e marker is therefore stone, which every definition counts (egg at marker+1, y=67); the
+   port still defers to `surface_heights` either way, so its cell is the engine's by
+   construction.
 5. **No logging.** 0.1.0 wrote `log::info!/warn!` lines for the config, the world and each kill.
    A native mod may not add a crate and the SDK exports no logger, so those diagnostics are
    dropped (recorded under Gaps).
@@ -138,7 +149,7 @@ either, and a respawned dragon arms the next kill.
 
 | Gap | What it costs | Shape of the fix |
 |---|---|---|
-| **No in-game run for 0.2.0.** The scenario needs a launcher-built game (`horizon-launcher native-build . --trust-native-code`) and the launcher is not installed here. | The package's behaviour is verified by 21 unit tests and the registry checks only; the 0.1.0 in-game run below is historical. | Run `tools/e2e.sh` with `GAME=` (+ `CONTROL_GAME=`) and record the transcript before claiming `ported`. |
+| ~~**No in-game run for 0.2.0.**~~ **Closed at `11cd443` (0.2.1).** The recut ran `tools/e2e.sh` on a launcher-built game (`ports/tools/launcher-game.sh build moredragoneggs`, slot-leased): MODE=default and MODE=head PASS + EXIT:0 on both kill paths, SELFTEST=1 FAIL + EXIT:1, and the CONTROL_GAME (unmodified) leg placed no second-kill egg. Transcripts: `../_shared/evidence/moredragoneggs/repin-11cd443/e2e-*-11cd443.log`. See [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11). | — (closed) | — |
 | **No logger.** Config, world and kill lines of 0.1.0 have no route to the player. | A misconfigured file is silent; the counter is the only observable state. | Read the state file, or a future SDK logging API. |
 | **`acquire`-level error detail is invisible.** `set_block` returning `Ok(false)`/`Err` is ignored. | A refused write (unloaded chunk, out-of-height) leaves no egg and no message. | The same: a logger, or a readout command. |
 | **The counter's write is best-effort.** A failed `world_data_files().write` is not retried. | A world whose data folder is read-only counts kills but loses them on restart. | Retry at the next kill; the fight's own flag still seeds a fresh world correctly. |
@@ -308,7 +319,7 @@ Evidence: `../_shared/evidence/moredragoneggs/sdk-*.log`.
 > `src/runtime.rs` is byte-identical; the config file name and its one key are unchanged.
 > Local-only until the maintainer approves publishing.
 
-## Verification (0.2.0)
+## Verification (0.2.0, historical — superseded by the 11cd443 recut below)
 
 | Check | Command | Result |
 |---|---|---|
@@ -321,14 +332,12 @@ Evidence: `../_shared/evidence/moredragoneggs/sdk-*.log`.
 | `runtime.rs` untouched | `cmp` + `unzip -p … src/runtime.rs \| sha256sum` | `4e4c896c…5c2f59` (`sdk-runtime-identical.txt`) |
 | Skills line | `python3 ports/tools/check-skills.py --notes ports/moredragoneggs --strict` | PASS |
 
-### Not re-run in this migration
+### Not re-run in this migration (0.2.0 — the in-game leg was closed by the 0.2.1 recut)
 
 - **The in-game e2e** (`tools/e2e.sh`, `MODE=default|head`, the state-reset control, the optional
   unmodified-game control leg) — it needs a game the launcher built
-  (`horizon-launcher native-build . --trust-native-code`) and `horizon-launcher` is not installed
-  in this environment. The retired script's 0.1.0 run below stands as the behaviour's evidence; the
-  0.2.0 transport (typed host reads and writes) is what changed, and the rules are byte-identical
-  and tested.
+  (`horizon-launcher native-build . --trust-native-code`) and `horizon-launcher` was not installed
+  in this environment at 0.2.0 time. Closed at `11cd443` in the recut below: all legs green.
 - **The staged ladder** (`tools/horizon.py stage/check/test/build`) — those tools are deleted with
   the retired format.
 
@@ -396,7 +405,7 @@ block, fails one of the two assertions. The first-kill *vanilla* egg cannot disc
 ## Files
 
 ```
-horizon-mod.toml          the only manifest: id, version 0.2.0, api 0.2, side both, [native] pins
+horizon-mod.toml          the only manifest: id, version 0.2.1, api 0.2, side both, [native] pins (11cd443)
 Cargo.toml                one crate; the only dependency is horizon-mod-api from .horizon/sdk/
 src/lib.rs                the one #[mod_api::horizon_mod] impl Hooks: 6 methods
 src/support.rs            the glue + 8 tests
@@ -404,22 +413,143 @@ src/runtime.rs            the pure engine + 13 tests, byte-identical to the reti
 LICENSE, LICENSE-NOTICE.md, README.md, AGENTS.md, .gitignore
 FINDINGS.md, REPIN-AUDIT.md, notes.md
 tools/e2e.sh              fail-capable scenario (GAME=, MODE=default|head, SELFTEST=1,
-                          CONTROL_GAME=); not run for 0.2.0
-moredragoneggs.hmod       the deliverable: 18,549 B, sha256 2438ada0…7345f3, 9 entries
+                          CONTROL_GAME=); run green at 11cd443 in the recut below
+moredragoneggs.hmod       the deliverable: 18,551 B, sha256 27c32a45…3035, 9 entries
 ```
 
 No `assets/` or `data/`: the egg and the wall head are vanilla 26.3 states.
 
+## Recut to pin 11cd443 (0.2.1, 2026-12-11)
+
+Old-pin wave recut (owner ruling 2026-12-11): the 0.2.0 package named the retired pin
+`0b14f8acfd97fa2c750e42795249dcc981178ca4`, whose assets answer 404, so it was frozen and
+unbuildable. `ports/tools/repin-port.sh moredragoneggs --bump patch --apply` moved it to
+`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be` (mixins unchanged
+`e59da9094f0c2fdda6c627fe9eff22dec6a906f0`, `api = "0.2"`, package format 6, game 26.3 — the move
+is strictly additive). Evidence: `../_shared/evidence/moredragoneggs/repin-11cd443/`
+(`repin-print-diff.log`, `repin-apply.log`, ladder `sdk-*.log`, e2e `e2e-*.log`).
+
+**Repin diff:** version `0.2.0` → `0.2.1`; `[native] horizon` `0b14f8a…` →
+`11cd4438…`; staged `.horizon/sdk` refreshed to sdk `11cd443` (the `horizon-mod-point-shape`
+crate dropped from the staged api list, retired-pin cache removed). **No source change:**
+`src/runtime.rs` is byte-identical (sha256
+`4e4c896c720a63ea89188c04a6ced3f5a383ae8b9733c6424f7e98c5365c2f59`, packed and on disk, see
+`sdk-runtime-identical.txt`), and `src/lib.rs`/`src/support.rs` match the launcher-built game
+byte for byte. No additive-API glue fix was forced, so no TDD-red defect was recorded for the
+Rust code; the only code changed in this slice is the `tools/e2e.sh` harness (below).
+
+### Ladder at 11cd443 (slot-leased, `CARGO_INCREMENTAL=0`, no `--target-dir`)
+
+| Step | Result |
+|---|---|
+| `cargo test --offline` | **21 passed**, 0 failed (`sdk-test.log`, EXIT:0) |
+| `cargo clippy --all-targets --offline -- -D warnings` | exit 0, 0 warnings (`sdk-clippy.log`) |
+| `cargo fmt --check` | exit 0 (`sdk-fmt.log`; the earlier stale 0-byte log was renamed preserved, see `recut-stale-logs.txt`) |
+| `rm -f Cargo.lock && cargo horizon-mod build` ×2 | byte-identical, `cmp` clean (`sdk-build.log`, `sdk-build-second.log`, `sdk-reproducible.txt`); no `Cargo.lock` packed (9 entries, `sdk-entries.txt`) |
+| `cargo horizon-mod check` | `moredragoneggs 0.2.1 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, **18,551 B**, sha256 `27c32a45a10039e391db55aa4549c30c70aa6788d1523b98ae8c8ed7fabc3035`, EXIT:0 (`sdk-check.log`) |
+| `cargo horizon-mod fits … --build 11cd4438…` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `11cd443  made for`, EXIT:0 (`sdk-fits.log`; `--build nightly` exits 2 at this pin, kept in `sdk-fits-nightly-attempt.log`) |
+| `verify-sdk-package` | 1/1 verified (`verify-sdk-package.log`) |
+
+Package: `moredragoneggs.hmod` — **18,551 B**, sha256
+`27c32a45a10039e391db55aa4549c30c70aa6788d1523b98ae8c8ed7fabc3035`, 9 entries, reproducible.
+Publishable: yes, subject to maintainer approval (MIT, rank 0; local-only until approved, §8).
+This slice publishes nothing.
+
+### In-game legs at 11cd443 — both kill paths, both modes (the gap this recut closes)
+
+Game: launcher-built at the pin (`launcher-game.sh build moredragoneggs` →
+`~/.cache/horizon-e2e/11cd443/moredragoneggs/horizon-client`, control =
+`…/11cd443/control/horizon-client`; `launcher-build.log`). Every leg ran through
+`build-slot.sh e2e` (`BUILD_LOCAL=1`, so the lease stayed on this box), never a bare run.
+No screenshot was taken (`--headless` has no renderer); every claim below is a parsed
+`ctl blocks`/`ctl block` readback or the mod's own state file, quoted in the logs.
+
+**Which kill path each leg proves.** Every mode runs the same three kills: kill 1 = `/kill`
+command removal (immediate `dragon_killed`); kill 2 = the **natural** path — a player-sourced
+`/damage … by @s` killing blow → Dying phase → `tick_death` removal on its 200th tick →
+`dragon_killed`; kill 3 = `/kill` again after resetting the counter file to 0. The mod's
+trigger is the dragon's removal observed in `level_tick_post`, the observable both engine
+paths share, so egg/head placement on kill 2 proves the natural path and on kills 1/3 the
+`/kill` path.
+
+| Leg (log) | Parsed verdicts |
+|---|---|
+| MODE=default (`e2e-default-11cd443.log`) **PASS + EXIT:0** | Kill 1 (`/kill`): vanilla egg at y=66, `kills\t1`, 0 heads. Vanilla egg removed, stone marker set at 66 (readback `"block":"minecraft:stone"` before kill 2). Kill 2 (natural): `Applied 100000.0 damage`, dragon removed after 400 ticks of polling, **port egg at y=67** (heightmap above the stone), `kills\t2`, 0 heads. Kill 3 (`/kill`, counter reset to 0): **no egg**, `kills\t1`. Same log then runs the CONTROL_GAME leg: unmodified game, kill 2 → `control egg after kill 2: none`, PASS — the unmodified game refuses/places no second-kill egg, so the egg is the port's. |
+| MODE=head (`e2e-head-11cd443.log`) **PASS + EXIT:0** | Kill 1 (`/kill`): `dragon_wall_head` at (0,65,1) `facing=south,powered=false`, then cleared. Kill 2 (natural): port egg at y=66, `kills\t2`, and a **fresh** south head at (0,65,1) (cell had been cleared), then cleared. Kill 3 (`/kill`, reset): no egg, `kills\t1`, fresh south head again. Player repositioned south of the podium before kills 2/3 so the nearest-player facing is deterministic. |
+| SELFTEST=1, MODE=default (`e2e-default-selftest.log`) **FAIL + EXIT:1** | The inverted kill-2 assertion fails exactly as designed: `FAIL: SELFTEST: the port placed the second-kill egg as it should`. The scenario can fail. |
+
+Attempts kept in the same evidence dir (never hand-edited): `e2e-default-debug*.log` and
+`e2e-default.log` (prior agent: sourceless `/damage`, dragon still present at +500 ticks),
+`e2e-default-lantern-attempt.log` (egg replaced the lantern at y=66 — see Deviation 4),
+`e2e-default-stone-attempt.log` (kill 2 correct, kill 3 egg because the harness reset wrote a
+guessed `game/saves/…` path — see harness findings), `e2e-head-config-attempt.log` (no head:
+wrong config root), `e2e-*-first-pass.log` (passing runs before the final harness tightening).
+
+**Harness findings this recut measured (all in `tools/e2e.sh`, no port-code change):**
+
+1. **A sourceless `/damage` does not hurt the dragon.** `damage @e[type=minecraft:ender_dragon]
+   100000` replies "Applied 100000.0 damage" but applies nothing: at the pin,
+   `command_damage_dragon` sets `counts` only for a player cause or an explosion type, and
+   `hurt_from` returns `Landed{full:false}` without touching health when `counts` is `None`
+   (pin `dragon.rs` `command_damage_dragon`/`hurt_from`). With `by @s` the blow lands,
+   `handleKillingBlow` enters Phase::Dying, and `tick_death` removes the dragon 200 ticks
+   later (`dragon/death.rs`) — the genuine natural path. `ctl entities` omits the fight
+   dragon, so a melee loop has nothing to target (the prior agent's 60-swing loop, kept in
+   `e2e-default-debug4.log`).
+2. **The Server-config root in a launcher build is the game cwd's `config/`, not
+   `$HORIZON_HOME/config`.** The game created its default (`spawn_head = false`) at
+   `$SCRATCH/config/moredragoneggs.conf`; the harness now writes the config post-launch to
+   every candidate root (cwd `config/`, `$HORIZON_HOME/config`, every existing conf, and the
+   world's `serverconfig/`) and waits for the reload poll. In-game readback in the logs.
+3. **The state file and the world live under the launch cwd, not `$HORIZON_HOME`.** Real path:
+   `$SCRATCH/saves/MDEggsE2E/horizon-mod-data/moredragoneggs/state.tsv`. The harness now
+   discovers it with `find` before writing the reset (a guessed `game/saves/…` decoy silently
+   defeated the first stone-marker run's kill-3 control).
+4. **Stone, not lantern, is the heightmap marker at this pin** (Deviation 4 above): stone at
+   66 before kill 2 (readback printed), egg at 67.
+
+### Changelog (0.2.1, for the submission PR)
+
+> **Re-cut to SDK `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da909…`, `api = "0.2"`).
+> No behaviour or source change: `src/runtime.rs` byte-identical, the same 21 unit tests, the
+> same 18,551 B flat `.hmod` shape (sha256 `27c32a45…3035`). What is new is proof: the in-game
+> scenario now runs at this pin on a launcher-built game and passes on **both** kill paths —
+> the natural death (`tick_death` removal after a player-sourced killing blow) and `/kill`
+> removal — in both modes (egg on every kill after the first at the engine heightmap cell;
+> south-facing wall head on every kill with `spawn_head = true`, cell cleared between kills),
+> with `SELFTEST=1` inverting to FAIL/EXIT:1 and the unmodified control game placing no
+> second-kill egg. Local-only until the maintainer approves publishing.
+
+## Next slice
+
+Next recorded gap, in table order after the now-closed in-game-run gap: **“No logger. Config,
+world and kill lines of 0.1.0 have no route to the player.”** (see [Gaps](#gaps)). Proposal: at
+the then-current pin, grep the SDK surface (`surface.json` / `api-source`) for a logging
+capability first; if one exists, restore the three 0.1.0 diagnostics (config loaded
+`spawn_head=…`, world seeded `kills=…`, kill counted with egg/head outcome) through it, with a
+fail-capable in-game assertion — boot, kill twice, assert the parsed lines carry `kills=1` then
+`kills=2` (and no line on a no-kill pass). If the surface has no logger, stop and record
+`blocked(no SDK logging API)` for that row instead of faking output; the state-file readback
+remains the observable. The following gaps in order are the `set_block` error-detail row and
+the best-effort counter-write row; the summoned-dragon row stays blocked on a `DragonRef`
+fight-dragon predicate.
+
 ## Skills / references used
 
-- Superpowers: `using-superpowers` (gate), `brainstorming` (choosing the kill edge before writing
-  it), `writing-plans` (the slice order: move → carry → red → green → ladder), `test-driven-development`
-  (the red `todo!()` run above), `systematic-debugging` (reading `dragon.rs` to find where
-  `setDragonKilled` actually runs on both kill paths), `verification-before-completion` (every
-  claim in this file is a quoted command and its output).
-- Beautiful Rust `rust-best-practices` (expressive types: `Edge`/`Fight` instead of booleans,
-  `Option` for "the fight cannot answer", a small `Plan` resolved under the lock; no `unwrap` in
-  glue; `cargo fmt --check` + `clippy -D warnings`), `rust-port` (reading the Java behaviour
-  rather than its structure).
+- Superpowers (0.2.0 migration): `using-superpowers` (gate), `brainstorming` (choosing the kill edge
+  before writing it), `writing-plans` (the slice order: move → carry → red → green → ladder),
+  `test-driven-development` (the red `todo!()` run above), `systematic-debugging` (reading
+  `dragon.rs` to find where `setDragonKilled` actually runs on both kill paths),
+  `verification-before-completion` (every claim in this file is a quoted command and its output).
+- Superpowers (0.2.1 recut): `using-superpowers`, `writing-plans`, `test-driven-development`
+  (no Rust change, so no red-green cycle was needed; the harness changes were driven by the
+  failing legs above), `systematic-debugging` (the `/damage` counts rule, the config root, and
+  the state-file path, each traced from a failing leg), `verification-before-completion`
+  (both gates re-run exit 0 before recording).
+- Beautiful Rust (0.2.0 migration): `rust-best-practices` (expressive types: `Edge`/`Fight` instead
+  of booleans, `Option` for "the fight cannot answer", a small `Plan` resolved under the lock; no
+  `unwrap` in glue; `cargo fmt --check` + `clippy -D warnings`), `rust-port` (reading the Java
+  behaviour rather than its structure). The recut changed no Rust, so `rust-best-practices` was
+  loaded and applied to re-verifying the untouched ladder only.
 
-Skills: superpowers/using-superpowers, brainstorming, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-port
+Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices

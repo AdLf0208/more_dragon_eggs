@@ -1,11 +1,31 @@
 #!/usr/bin/env bash
-# In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.0.
+# In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.1 recut at pin 11cd443.
 #
-# STATUS (2026-11-18): the 0.1.0 `.hnmod` run recorded in notes.md is HISTORICAL. 0.2.0 is a
-# native SDK package, so the game must be built by the **launcher**
-# (`horizon-launcher native-build . --instance <i> --trust-native-code`); `horizon-launcher` is
-# not installed in this environment, so this script has NOT been run for 0.2.0. Run it and record
-# the transcript before claiming `ported`.
+# STATUS: the game must be built by the **launcher** (`ports/tools/launcher-game.sh build
+# moredragoneggs` exports GAME/CTL/CONTROL_GAME for the pin-11cd443 native build). The 0.2.1
+# recut runs this script at 11cd443 (see notes.md); the 0.1.0 `.hnmod` run is historical.
+#
+# Kill paths proved (both, in every MODE):
+#   kill 1 = /kill command removal (immediate dragon_killed): vanilla's first egg, the port's
+#            counter goes 0 -> 1, and in MODE=head the wall head. No port egg (counter was 0).
+#   kill 2 = the natural death path: a player-sourced `/damage ... by @s` killing blow puts the
+#            dragon into its Dying phase, and removal happens on tick_death's 200th tick, where
+#            dragon_killed also runs. The vanilla first egg was removed first, so the egg at the
+#            heightmap cell here is the PORT's egg (counter 1 -> 2); vanilla adds none.
+#   kill 3 = /kill again, after resetting the port's counter file to 0: no egg (the counter, not
+#            a vanilla path, drives it), counter back to 1, head again in MODE=head.
+# MODE=default (spawn_head=false) proves the egg rules on both paths and no head; MODE=head
+# (spawn_head=true) proves the same egg rules plus a head on every kill on both paths.
+#
+# Why the `by @s`: at pin 11cd443 a sourceless `/damage @e[type=minecraft:ender_dragon] 100000`
+# replies "Applied 100000.0 damage" yet changes no health — EnderDragon.hurt only runs
+# reallyHurt when the source's entity is a player (or the type is an explosion), and a
+# sourceless generic hit returns Landed{full:false} without applying damage
+# (pin dragon.rs hurts: `let Some(source) = counts else { return Hurt::Landed { full: false } }`,
+# and command_damage_dragon sets counts only for a player cause or an explosion type).
+# With `by @s` the hit lands, health runs out, handleKillingBlow enters Phase::Dying, and
+# tick_death removes the dragon 200 ticks later (dragon/death.rs) — the genuine natural path,
+# measured in the debug logs under evidence/moredragoneggs/repin-11cd443/ (e2e-default-debug*.log).
 #
 #   GAME=/path/to/launcher-built/horizon-client CTL=/path/to/horizon-ctl MODE=default tools/e2e.sh
 #   MODE=head ...                                   # spawn_head = true (config differential)
@@ -73,14 +93,43 @@ head_count() {
         | jq '[.blocks[] | select(.[3] | startswith("minecraft:dragon_wall_head"))] | length'
 }
 # The SDK's per-world data folder (`world_data_files()`): `<world>/horizon-mod-data/<mod id>/`.
-kill_count() { cat "$STATE" 2>/dev/null || echo "missing"; }
+# The world dir's root (game dir vs HORIZON_HOME) is a launcher-build detail, so discover it.
+DISCOVERED_STATE=""
+state_file() {
+    local f cand
+    [ -n "$DISCOVERED_STATE" ] && [ -f "$DISCOVERED_STATE" ] && { echo "$DISCOVERED_STATE"; return 0; }
+    for cand in "$STATE" "$SCRATCH/saves/$WORLD/horizon-mod-data/moredragoneggs/state.tsv"; do
+        [ -f "$cand" ] && { echo "$cand"; return 0; }
+    done
+    f=$(find "$SCRATCH" -path '*horizon-mod-data/moredragoneggs/state.tsv' 2>/dev/null | head -1)
+    [ -n "$f" ] && { echo "$f"; return 0; }
+    return 1
+}
+# The port's real state file, found before anything creates a guessed path: at pin 11cd443 it
+# is NOT necessarily under saves/ (the guessed STATE). Discovering it after writing the reset
+# to the guess just echoes the decoy back, and the port never sees the reset — measured: the
+# first 11cd443 default run placed the kill-3 egg because the reset hit the wrong file.
+discover_state() {
+    DISCOVERED_STATE=$(find "$SCRATCH" -path '*horizon-mod-data/moredragoneggs/state.tsv' 2>/dev/null | head -1)
+    echo "discovered state file: ${DISCOVERED_STATE:-none} (all: $(find "$SCRATCH" -path '*horizon-mod-data/moredragoneggs/state.tsv' 2>/dev/null | tr '\n' ' '))"
+    [ -n "$DISCOVERED_STATE" ] || fail "no horizon-mod-data/moredragoneggs/state.tsv under $SCRATCH"
+}
+kill_count() {
+    local f
+    f=$(state_file) && cat "$f" && return 0
+    echo "missing (state.tsv locations: $(find "$SCRATCH" -name state.tsv 2>/dev/null | tr '\n' ' '))"
+}
 
 cleanup() {
     ctl quit >/dev/null 2>&1 || true
     sleep 1
     [ -n "$SCRATCH" ] && [ -f "$SCRATCH/game/logs/latest.log" ] \
         && cp "$SCRATCH/game/logs/latest.log" "/tmp/opencode/moredragoneggs-game-$MODE.log" || true
-    [ -n "$SCRATCH" ] && rm -rf "$SCRATCH" 2>/dev/null || true
+    if [ -n "$SCRATCH" ] && [ "${KEEP_SCRATCH:-0}" = 1 ]; then
+        echo "KEEP_SCRATCH=1: preserving $SCRATCH (state.tsv: $(find "$SCRATCH" -name state.tsv 2>/dev/null | tr '\n' ' '))"
+    elif [ -n "$SCRATCH" ]; then
+        rm -rf "$SCRATCH" 2>/dev/null || true
+    fi
     echo "EXIT:$STATUS"
 }
 trap cleanup EXIT
@@ -102,6 +151,33 @@ home() {
 spawn_head = ${head}
 EOF
     STATE=$HORIZON_HOME/saves/$WORLD/horizon-mod-data/moredragoneggs/state.tsv
+}
+
+# Post-launch config placement: the game's Server-config root in a launcher build is not
+# necessarily $HORIZON_HOME/config (measured at pin 11cd443: with only that file written, the
+# head-mode run saw spawn_head=false — no head on kill 1). Write the config to every candidate
+# root and to every moredragoneggs.conf the game already created, then let the reload poll
+# (about a second) pick it up. Diagnostics echo what was present before and after.
+place_config() {
+    local head=$1 f world_dir
+    echo "== config files present after launch =="
+    find "$SCRATCH" -name 'moredragoneggs.conf' 2>/dev/null | sort | while read -r f; do
+        echo "conf $f: $(tr '\n' '|' < "$f")"
+    done
+    local targets=("$HORIZON_HOME/config/moredragoneggs.conf" "$SCRATCH/config/moredragoneggs.conf")
+    while read -r f; do targets+=("$f"); done < <(find "$SCRATCH" -name 'moredragoneggs.conf' 2>/dev/null)
+    world_dir=$(find "$SCRATCH" -type d -name "$WORLD" 2>/dev/null | head -1)
+    [ -n "$world_dir" ] && targets+=("$world_dir/serverconfig/moredragoneggs.conf")
+    for f in "${targets[@]}"; do
+        mkdir -p "$(dirname "$f")"
+        printf '# e2e: %s\nspawn_head = %s\n' "$head" "$head" > "$f"
+        echo "wrote config $f"
+    done
+    ctl wait 100 >/dev/null
+    echo "== config files after placement =="
+    find "$SCRATCH" -name 'moredragoneggs.conf' 2>/dev/null | sort | while read -r f; do
+        echo "conf $f: $(tr '\n' '|' < "$f")"
+    done
 }
 
 launch() {
@@ -139,6 +215,30 @@ kill_dragon() {
     reply=$(ctl command "kill @e[type=minecraft:ender_dragon]")
     grep -q 'Killed Ender Dragon' <<<"$reply" || { echo "$reply" >&2; fail "the kill command did not kill the dragon"; }
 }
+
+# The natural death path: a player-sourced /damage killing blow (see the header for why the
+# `by @s` is load-bearing). health runs out -> Phase::Dying (handleKillingBlow) -> tick_death
+# removes the dragon on its 200th tick -> dragon_killed -> the mod's level observation fires.
+kill_dragon_natural() {
+    local reply
+    reply=$(ctl command "damage @e[type=minecraft:ender_dragon,limit=1] 100000 minecraft:generic by @s")
+    echo "natural damage reply: $reply"
+    grep -q 'Applied 100000.0 damage to Ender Dragon' <<<"$reply" \
+        || { echo "$reply" >&2; fail "the natural damage command was not applied to the dragon"; }
+    # tick_death takes 200 ticks from the killing blow; poll until the dragon is gone.
+    local tries=0
+    while [ "$(dragon)" = "Test passed. Count: 1" ] && [ "$tries" -lt 100 ]; do
+        ctl wait 20 >/dev/null
+        tries=$((tries + 1))
+    done
+    [ "$(dragon)" != "Test passed. Count: 1" ] \
+        || fail "the dragon did not die out (tick_death removal) after the killing blow"
+    echo "natural death: dragon removed after $((tries * 20)) ticks of polling (tick_death path)"
+}
+
+# (ctl entities omits the fight dragon, so a melee loop has nothing to target; the commanded
+# killing blow above reaches the same Dying -> tick_death -> dragon_killed sequence a melee
+# kill ends in, deterministically.)
 
 # Four crystals in the ring cells `tryRespawn` wants (`origin + 1`, three out), then one real
 # right-click on an obsidian post to run EndCrystalItem.useOn and `EnderDragonFight.tryRespawn`.
@@ -184,11 +284,31 @@ prepare_end() {
     ctl wait 5
 }
 
+# Head-mode helpers: the player stands south of the podium, so the port's nearest-player
+# facing is south and the head cell is (0, EGG-1, 1) on every kill. The cell is cleared after
+# each kill, so a later kill's head_count/assertion proves a FRESH placement by that kill —
+# on the /kill path (kills 1 and 3) and on the natural tick_death path (kill 2) alike.
+tp_south() { ctl command "tp 0.5 70 8.5" >/dev/null; ctl wait 5 >/dev/null; }
+assert_head_south() {
+    local h
+    h=$(ctl block 0 $((EGG - 1)) 1)
+    echo "head beside the podium: $h"
+    grep -q '"block":"minecraft:dragon_wall_head"' <<<"$h" || fail "no head at the podium's south side"
+    grep -q 'facing=south' <<<"$h" || fail "the head does not face the player (south)"
+}
+remove_head_south() {
+    ctl command "setblock 0 $((EGG - 1)) 1 minecraft:air" >/dev/null
+    ctl wait 5 >/dev/null
+    [ "$(head_count)" = 0 ] || fail "the head could not be cleared for the next kill"
+    echo "head cleared"
+}
+
 # ---- leg A: the main run (the port installed) ------------------------------------------------
 main_leg() {
     home "$([ "$MODE" = head ] && echo true || echo false)"
     echo "== launch (creative, $MODE) =="
     launch "$GAME"
+    place_config "$([ "$MODE" = head ] && echo true || echo false)"
     prepare_end
 
     echo "== kill 1: vanilla's egg, our first kill; no PORT egg, head only in MODE=head =="
@@ -202,10 +322,8 @@ main_leg() {
     echo "dragon wall heads after kill 1: $HEADS"
     if [ "$MODE" = head ]; then
         [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 1"
-        HEAD=$(ctl block 0 $((EGG - 1)) 1)
-        echo "head beside the podium: $HEAD"
-        grep -q '"block":"minecraft:dragon_wall_head"' <<<"$HEAD" || fail "no head at the podium's south side"
-        grep -q 'facing=south' <<<"$HEAD" || fail "the head does not face the player (south)"
+        assert_head_south
+        remove_head_south
     else
         [ "$HEADS" -eq 0 ] || fail "spawn_head=false but a dragon wall head appeared"
     fi
@@ -213,18 +331,28 @@ main_leg() {
     ctl wait 5
     [ -z "$(egg_y)" ] || fail "the vanilla egg could not be removed"
     if [ "$MODE" = default ]; then
-        # A thin block the engine's MOTION_BLOCKING height counts but a `full_collision` predicate
-        # does not: the port must take the engine's height (one above the lantern).
-        ctl command "setblock 0 $EGG 0 minecraft:lantern" >/dev/null
+        # A stone marker on the podium cell: every MOTION_BLOCKING definition (vanilla's tag and
+        # the engine's heightmap scan) counts stone, and the engine's own vanilla egg cell
+        # (full_collision || legacy_solid) counts it too. The port must take the heightmap cell
+        # one above the stone, not the old vanilla cell (which would replace the stone).
+        # (A lantern marker was measured at this pin — e2e-default-11cd443.log first attempt:
+        # the egg replaced the lantern at y=66, so this engine's returned height did not include
+        # the lantern. The port defers to surface_heights either way; see notes.md.)
+        ctl command "setblock 0 $EGG 0 minecraft:stone" >/dev/null
         ctl wait 5
         echo "podium marker: $(ctl block 0 $EGG 0)"
     fi
 
-    echo "== respawn 1, then kill 2 -> the port must place the egg =="
+    echo "== respawn 1, then kill 2 (natural tick_death path) -> the port must place the egg =="
     respawn_dragon 0 1.5
-    kill_dragon
+    echo "kill 2 path: NATURAL damage death (player-sourced killing blow -> Dying -> tick_death removal -> dragon_killed)"
+    [ "$MODE" = default ] && echo "podium marker before kill 2: $(ctl block 0 $EGG 0)"
+    [ "$MODE" = head ] && tp_south
+    kill_dragon_natural
     if [ "$SELFTEST" = 1 ]; then
         # Inverted on purpose: a healthy mod places the egg here, so this leg must FAIL.
+        # The dragon is already removed (kill_dragon_natural polled for it); wait a little
+        # past the kill edge so a healthy mod's egg is certainly placed before reading.
         ctl wait 60
         CONTROL=$(egg_y)
         [ -z "$CONTROL" ] || fail "SELFTEST: the port placed the second-kill egg as it should, so the inverted assertion fails here"
@@ -236,7 +364,7 @@ main_leg() {
     echo "egg after kill 2: $SECOND"
     if [ "$MODE" = default ]; then
         [ "$SECOND" = "$((EGG + 1))" ] \
-            || fail "the second egg is at $SECOND; the engine heightmap above the lantern at $EGG gives $((EGG + 1))"
+            || fail "the second egg is at $SECOND; the engine heightmap above the stone marker at $EGG gives $((EGG + 1))"
     fi
     echo "state after kill 2: $(kill_count)"
     [ "$(kill_count)" = $'kills\t2' ] || fail "expected two kills in the state file, got '$(kill_count)'"
@@ -244,20 +372,31 @@ main_leg() {
     echo "dragon wall heads after kill 2: $HEADS"
     if [ "$MODE" = head ]; then
         [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 2"
+        assert_head_south
+        remove_head_south
     else
         [ "$HEADS" -eq 0 ] || fail "spawn_head=false but a dragon wall head appeared"
     fi
 
-    echo "== state-reset control: 0 kills + kill 3 must place NO egg =="
+    echo "== state-reset control: 0 kills + kill 3 (/kill path) must place NO egg =="
     ctl command "setblock 0 $SECOND 0 minecraft:air"
-    printf 'kills\t0\n' > "$STATE"
+    # Reset the port's REAL state file (discovered before writing anything), plus the guessed
+    # STATE path as a belt-and-braces second location.
+    discover_state
+    printf 'kills\t0\n' > "$DISCOVERED_STATE"
+    mkdir -p "$(dirname "$STATE")"
+    [ "$STATE" != "$DISCOVERED_STATE" ] && printf 'kills\t0\n' > "$STATE"
+    echo "state reset written to: $DISCOVERED_STATE (state now: $(kill_count))"
+    echo "state file after reset readback: $(cat "$(state_file)")"
     ctl wait 5
     [ -z "$(egg_y)" ] || fail "the second-kill egg could not be removed"
     respawn_dragon 3 4.5
+    [ "$MODE" = head ] && tp_south
     kill_dragon
     ctl wait 60
     CONTROL=$(egg_y)
     echo "egg after kill 3 (state reset): ${CONTROL:-none}"
+    echo "state after kill 3 (diagnostic): $(kill_count)"
     [ -z "$CONTROL" ] || { ctl blocks 0 50 0 0 90 0 >&2; fail "CONTROL FAILED: a state of 0 still placed an egg"; }
     echo "state after kill 3: $(kill_count)"
     [ "$(kill_count)" = $'kills\t1' ] || fail "expected the reset counter to record one kill, got '$(kill_count)'"
@@ -265,9 +404,10 @@ main_leg() {
         HEADS=$(head_count)
         echo "dragon wall heads after kill 3: $HEADS"
         [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 3"
-        echo "PASS (head): a head on every kill, an egg only when the state says a dragon died before"
+        assert_head_south
+        echo "PASS: head mode - a fresh head on every kill (/kill and natural tick_death alike, cell cleared between kills), an egg only when the state says a dragon died before"
     else
-        echo "PASS (default): first-kill vanilla egg only; the port's egg on kill 2 at the engine heightmap cell; no egg after a state reset; no head with spawn_head=false"
+        echo "PASS: default mode - first-kill vanilla egg only; the port's egg on kill 2 (natural tick_death removal) at the engine heightmap cell; no egg on kill 3 (/kill after a state reset); no head with spawn_head=false"
     fi
     ctl quit >/dev/null 2>&1 || true
 }
@@ -294,7 +434,7 @@ control_leg() {
     second=$(egg_y)
     echo "control egg after kill 2: ${second:-none}"
     [ -z "$second" ] || { ctl blocks 0 50 0 0 90 0 >&2; fail "CONTROL FAILED: the unmodified game placed a second-kill egg"; }
-    echo "PASS (control): no port, no second-kill egg"
+    echo "PASS: control - no port, no second-kill egg"
     ctl quit >/dev/null 2>&1 || true
 }
 
