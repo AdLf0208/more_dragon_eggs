@@ -35,6 +35,8 @@ pub struct Core {
     /// Diagnostic lines formed outside the World phase (the config read), drained by the next
     /// World-phase hook, which is where `console_log` may run.
     pending: Vec<String>,
+    /// Warn lines for a failed counter write, drained like `pending` at the same pass.
+    pending_warns: Vec<String>,
 }
 
 /// What one End pass decides, from the level and the watch.
@@ -148,7 +150,9 @@ impl Core {
             Edge::Nothing => None,
             Edge::Seed { previously_killed } => {
                 let count = read_store(host).unwrap_or_else(|| runtime::adopt(previously_killed));
-                write_store(host, count);
+                if let Some(warn) = write_store(host, count) {
+                    self.pending_warns.push(warn);
+                }
                 None
             }
             Edge::Killed => self.kill(host, level, &dimension, &players),
@@ -168,7 +172,9 @@ impl Core {
         let count = read_store(host).unwrap_or(0);
         let egg = runtime::places_egg(count);
         let after = runtime::after_kill(count);
-        write_store(host, after);
+        if let Some(warn) = write_store(host, after) {
+            self.pending_warns.push(warn);
+        }
         let top = podium_top(host, dimension)?;
         let head = if self.config.spawn_head {
             head_spot(host, level, players, top)
@@ -185,29 +191,40 @@ impl Core {
 }
 
 /// Writes a resolved plan with `setBlockAndUpdate`'s flags (`UPDATE_ALL`) and returns its
-/// diagnostic line for the caller to emit once the writes are done.
-pub fn place(host: &mut dyn ServerHost, level: LevelRef, plan: Plan) -> String {
+/// diagnostic line plus the warn lines for any placement the level refused (a missing block
+/// state, an `Err`, or vanilla's `Ok(false)` for an unloaded/out-of-height cell), for the
+/// caller to emit once the writes are done.
+pub fn place(host: &mut dyn ServerHost, level: LevelRef, plan: Plan) -> (String, Vec<String>) {
     let flags = BlockUpdateFlags::NEIGHBORS | BlockUpdateFlags::CLIENTS;
-    if let Some(pos) = plan.egg
-        && let Some(state) = host.block_state_id(runtime::DRAGON_EGG)
-    {
-        let _ = level.set_block(&mut *host, pos, state, flags);
+    let mut warns = Vec::new();
+    if let Some(pos) = plan.egg {
+        let placed = host
+            .block_state_id(runtime::DRAGON_EGG)
+            .is_some_and(|state| {
+                matches!(level.set_block(&mut *host, pos, state, flags), Ok(true))
+            });
+        if let Some(warn) = place_warn_line(runtime::DRAGON_EGG, pos, placed) {
+            warns.push(warn);
+        }
     }
     if let Some((pos, facing)) = plan.head {
         let name = format!("{}[facing={facing}]", runtime::DRAGON_WALL_HEAD);
-        if let Some(state) = host.block_state_id(&name) {
-            let _ = level.set_block(&mut *host, pos, state, flags);
+        let placed = host.block_state_id(&name).is_some_and(|state| {
+            matches!(level.set_block(&mut *host, pos, state, flags), Ok(true))
+        });
+        if let Some(warn) = place_warn_line(runtime::DRAGON_WALL_HEAD, pos, placed) {
+            warns.push(warn);
         }
     }
-    plan.line
+    (plan.line, warns)
 }
 
 /// Writes diagnostic lines to the server console and its log, each prefixed by the host with
 /// `[moredragoneggs] ` (`Messages::console_log`). A refusal (none for this mod's id) drops the
 /// line; diagnostics never fail the game.
-pub fn emit(host: &dyn ServerHost, lines: &[String]) {
+pub fn emit(host: &dyn ServerHost, level: ConsoleLevel, lines: &[String]) {
     for line in lines {
-        let _ = host.messages().console_log(ID, ConsoleLevel::Info, line);
+        let _ = host.messages().console_log(ID, level, line);
     }
 }
 
@@ -313,13 +330,17 @@ fn read_store(host: &dyn ServerHost) -> Option<u32> {
     runtime::parse_store(&String::from_utf8_lossy(&bytes))
 }
 
-fn write_store(host: &dyn ServerHost, count: u32) {
-    let Some(path) = store_path() else {
-        return;
-    };
-    let _ = host
+/// Writes the counter and returns its warn line when the write fails (`None` on a clean
+/// write): the file is the source of truth, so a failure loses the count on restart but
+/// never the kill being counted — the caller queues the line and carries on.
+fn write_store(host: &dyn ServerHost, count: u32) -> Option<String> {
+    let path = store_path()?;
+    let error = host
         .world_data_files()
-        .write(&path, runtime::format_store(count).as_bytes());
+        .write(&path, runtime::format_store(count).as_bytes())
+        .err()
+        .map(|error| error.to_string());
+    write_warn_line(path.as_str(), error.as_deref())
 }
 
 /// The 0.1.0 config diagnostic, restored: `[moredragoneggs] config <file> (spawn_head=<v>)`
@@ -363,18 +384,40 @@ pub fn kill_log_line(
     line
 }
 
+/// The 0.1.0 placement warn, restored: `[moredragoneggs] could not place <name> at <pos>`
+/// (the host adds the prefix), for a placement that did not land. A landed one is `None`.
+pub fn place_warn_line(name: &str, pos: [i32; 3], placed: bool) -> Option<String> {
+    (!placed).then(|| format!("could not place {name} at {pos:?}"))
+}
+
+/// The 0.1.0 counter-write warn, restored as `could not write <path>: <error>`: 0.1.0 logged
+/// `write <path>: <error>` for `state.tsv` and `could not write <path>` for the config; the
+/// SDK reports the checked relative path (`state.tsv`), not a full filesystem path. A clean
+/// write (`error` is `None`) emits no line.
+pub fn write_warn_line(path: &str, error: Option<&str>) -> Option<String> {
+    error.map(|error| format!("could not write {path}: {error}"))
+}
+
 impl Core {
     /// Diagnostic lines queued outside the World phase (the config read), drained by the
     /// next World-phase hook, which is where `console_log` may run.
     pub fn take_pending(&mut self) -> Vec<String> {
         std::mem::take(&mut self.pending)
     }
+
+    /// Failed-write warn lines queued by the last pass, drained like [`Self::take_pending`].
+    pub fn take_pending_warns(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_warns)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::runtime;
-    use super::{Core, Edge, Fight, config_log_line, kill_log_line, world_log_line};
+    use super::{
+        Core, Edge, Fight, config_log_line, kill_log_line, place_warn_line, world_log_line,
+        write_warn_line,
+    };
 
     #[test]
     fn the_first_sight_seeds_the_counter() {
@@ -502,6 +545,33 @@ mod tests {
         core.config_seen("someothermod", "other.conf", "spawn_head = true\n");
         assert!(core.take_pending().is_empty());
         assert!(!core.config.spawn_head);
+    }
+
+    #[test]
+    fn a_refused_placement_warns_with_the_block_and_its_cell() {
+        // 0.1.0's shape: `could not place {name} at {pos:?}` for the egg and the wall head.
+        assert_eq!(
+            place_warn_line(runtime::DRAGON_EGG, [0, 67, 0], false).as_deref(),
+            Some("could not place minecraft:dragon_egg at [0, 67, 0]")
+        );
+        assert_eq!(
+            place_warn_line(runtime::DRAGON_WALL_HEAD, [0, 65, 1], false).as_deref(),
+            Some("could not place minecraft:dragon_wall_head at [0, 65, 1]")
+        );
+        // A landed placement emits no warn line.
+        assert_eq!(place_warn_line(runtime::DRAGON_EGG, [0, 67, 0], true), None);
+    }
+
+    #[test]
+    fn a_failed_state_write_warns_with_the_file_and_the_error() {
+        // The 0.1.0 `write {path}: {error}` shape, read as `could not write …`.
+        assert_eq!(
+            write_warn_line(runtime::STORE_FILE, Some("Permission denied (os error 13)"))
+                .as_deref(),
+            Some("could not write state.tsv: Permission denied (os error 13)")
+        );
+        // A clean write emits no warn line.
+        assert_eq!(write_warn_line(runtime::STORE_FILE, None), None);
     }
 
     #[test]

@@ -4,8 +4,10 @@ Ported from **More Dragon Eggs 5.0** (mod id `moredragoneggs`, `Darkere/moredrag
 `450678c`, Minecraft 1.21.1 NeoForge). The port targets Horizon 26.3 at the mod SDK
 **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
 `api = "0.2"`, package format 6), re-cut as **0.2.1** on 2026-12-11 (see
-[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)) and extended as **0.2.2** on
-2026-12-11 with the restored logger (see [Logger (0.2.2)](#logger-022-2026-12-11)). The earlier pin
+[Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)), extended as **0.2.2** on
+2026-12-11 with the restored logger (see [Logger (0.2.2)](#logger-022-2026-12-11)) and as
+**0.2.3** on 2026-12-11 with the warn lines for the two silent-failure paths (see
+[Warn lines (0.2.3)](#warn-lines-023-2026-12-11)). The earlier pin
 `0b14f8acfd97fa2c750e42795249dcc981178ca4` is retired (its assets answer 404); every 0.2.0 pin
 reference below is historical. Clean-room Rust rewrite from the mod's behaviour; what the mod
 does and its evidence are in [`FINDINGS.md`](FINDINGS.md).
@@ -26,14 +28,15 @@ container to the flat SDK package — see [`## Migration to the SDK format`](#mi
 (sha256 `4e4c896c720a63ea89188c04a6ced3f5a383ae8b9733c6424f7e98c5365c2f59`), including the file
 inside the built package.
 
-Status: `ported` for 0.2.2. The behaviour is complete and unit-verified (26 tests), the package
+Status: `ported` for 0.2.3. The behaviour is complete and unit-verified (28 tests), the package
 passes the registry `check` and `fits`, and **the in-game e2e has now been re-run at pin
 `11cd443`** on a launcher-built game: both kill paths proven in game in both modes (see
 [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The no-in-game-run gap that held
 0.2.0 at `ported-partial` is closed, and 0.2.2 closes the no-logger gap the same way (the
 0.1.0 config/world/kill diagnostics restored through `Messages::console_log`, parsed from the
-game log in every leg — see [Logger (0.2.2)](#logger-022-2026-12-11)). The remaining
-observability gap in [Gaps](#gaps) (best-effort counter write) is not a behaviour gap. The
+game log in every leg — see [Logger (0.2.2)](#logger-022-2026-12-11)); 0.2.3 closes the last
+two silent-failure gaps from [Gaps](#gaps) (a refused `set_block` and a failed counter write
+now warn at WARN level — see [Warn lines (0.2.3)](#warn-lines-023-2026-12-11)). The
 0.1.0 in-game run at the bottom is historical evidence for the behaviour at its old pin.
 
 ## Approach (from the pin's `docs/modpacks.md`)
@@ -95,13 +98,15 @@ enum-order ties and north fallback, `getClockWise`), the head's descent to bedro
 four-try head planner (air, skip one bedrock, blocked → clockwise, none). The glue only reads the
 level and writes two blocks.
 
-Glue tests live in `src/support.rs` (13): the first sight seeds the counter, a world whose first
+Glue tests live in `src/support.rs` (15): the first sight seeds the counter, a world whose first
 kill predates the port seeds one, a fight that cannot answer still counts as presence, a dragon
 that stays is not a kill, a dragon that leaves under a player is exactly one kill, a dragon that
 leaves with nobody watching is not a kill, a dragon seen before the level emptied is not one
-either, a respawned dragon arms the next kill, and the five logger rules of 0.2.2 (config/world/
+either, a respawned dragon arms the next kill, the five logger rules of 0.2.2 (config/world/
 kill line formats, another mod's config queues nothing, our config queues exactly one line
-once — see [Logger (0.2.2)](#logger-022-2026-12-11)).
+once — see [Logger (0.2.2)](#logger-022-2026-12-11)), and the two warn rules of 0.2.3
+(could-not-place / could-not-write formats, clean paths emit no line — see
+[Warn lines (0.2.3)](#warn-lines-023-2026-12-11)).
 
 ## State and config
 
@@ -141,11 +146,13 @@ once — see [Logger (0.2.2)](#logger-022-2026-12-11)).
    e2e marker is therefore stone, which every definition counts (egg at marker+1, y=67); the
    port still defers to `surface_heights` either way, so its cell is the engine's by
    construction.
-5. **Logging restored in 0.2.2; the warn lines are not.** 0.1.0 wrote `log::info!/warn!` lines
-   for the config, the world and each kill. At `11cd443` the SDK does export a logger
-   (`Messages::console_log`), so the three info diagnostics are restored (see
-   [Logger (0.2.2)](#logger-022-2026-12-11)); 0.1.0's warn lines (unwritable config/state,
-   refused `set_block`, no podium floor) are not — they are the next gap in [Gaps](#gaps).
+5. **Logging restored in 0.2.2; the placement/write warn lines in 0.2.3.** 0.1.0 wrote
+   `log::info!/warn!` lines for the config, the world and each kill. At `11cd443` the SDK
+   exports a logger (`Messages::console_log`), so the three info diagnostics are restored
+   (see [Logger (0.2.2)](#logger-022-2026-12-11)) and, since 0.2.3, so are 0.1.0's
+   `could not place …` and counter-write warns at WARN level (see
+   [Warn lines (0.2.3)](#warn-lines-023-2026-12-11)). Still not restored: 0.1.0's
+   `no podium floor at 0,0` / `no air cell for the dragon head …` warns — the next slice.
 6. **The head is placed in the same pass** as the egg rather than via upstream's 0-tick
    `TickTask`; the cell and the facing are the same.
 7. **A `/summon`ed dragon counts as a kill** where the engine's `dragon_killed` would not run for
@@ -158,8 +165,8 @@ once — see [Logger (0.2.2)](#logger-022-2026-12-11)).
 |---|---|---|
 | ~~**No in-game run for 0.2.0.**~~ **Closed at `11cd443` (0.2.1).** The recut ran `tools/e2e.sh` on a launcher-built game (`ports/tools/launcher-game.sh build moredragoneggs`, slot-leased): MODE=default and MODE=head PASS + EXIT:0 on both kill paths, SELFTEST=1 FAIL + EXIT:1, and the CONTROL_GAME (unmodified) leg placed no second-kill egg. Transcripts: `../_shared/evidence/moredragoneggs/repin-11cd443/e2e-*-11cd443.log`. See [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11). | — (closed) | — |
 | ~~**No logger.**~~ **Closed at `11cd443` (0.2.2).** `Messages::console_log` exists at this pin; the config, world and kill lines are restored and parsed from the game log in every e2e leg (`../_shared/evidence/moredragoneggs/logger/e2e-*-logger.log`). See [Logger (0.2.2)](#logger-022-2026-12-11). | — (closed) | — |
-| **`acquire`-level error detail is invisible.** `set_block` returning `Ok(false)`/`Err` is ignored. | A refused write (unloaded chunk, out-of-height) leaves no egg and no message. | The same: a logger, or a readout command. |
-| **The counter's write is best-effort.** A failed `world_data_files().write` is not retried. | A world whose data folder is read-only counts kills but loses them on restart. | Retry at the next kill; the fight's own flag still seeds a fresh world correctly. |
+| ~~**`acquire`-level error detail is invisible.**~~ **Closed at `11cd443` (0.2.3).** `set_block` returning `Ok(false)`/`Err` (or a missing block state) now queues the 0.1.0 `could not place {name} at {pos:?}` line at WARN level (`place_warn_line`); a landed placement emits none. See [Warn lines (0.2.3)](#warn-lines-023-2026-12-11). | — (closed) | — |
+| ~~**The counter's write is best-effort (and silent).**~~ **Closed at `11cd443` (0.2.3).** A failed `world_data_files().write` now queues `could not write state.tsv: {error}` at WARN level (`write_warn_line`) on both the seed and the kill write, while the kill's egg/head still land; the count itself is still lost for that kill (the file is re-read next kill, and the fight's flag still seeds a fresh world). See [Warn lines (0.2.3)](#warn-lines-023-2026-12-11). | — (closed; retry semantics unchanged) | — |
 | **Config reload is file-driven only.** `config_reloading` fires when the game polls the file (once a second); there is no `/reload` hook for a mod's own file. | Upstream reloads on a datapack reload; here a second's delay is possible. | Nothing to do; it is the SDK's documented behaviour. |
 | **`spawn_head` cannot be toggled per player.** It is a server config, as upstream's `ServerConfig` is. | — | Not a gap; noted so it is not "fixed" into a client option. |
 | **A dragon summoned with `/summon` in the End counts as a kill.** The engine ends the fight only for its own dragon (`is_fight_dragon` compares the live dragon's uuid with `fight.dragon_uuid`, `dragon.rs:4307-4315`), and 0.1.0's `Fight.killed` read inherited that precision. No SDK method names the fight's dragon: `DragonRef::previously_killed` / `alive_crystals` answer for the *fight* whenever it is loaded, so a summoned dragon's removal looks the same. | A player who summons and kills a dragon gets an extra egg (and +1 on the counter); the real first kill then also gets the port's egg on the same cell vanilla uses, so play is unaffected. | "A `DragonRef` predicate that answers whether this dragon is the fight's own" — until then the deviation is recorded, not faked. |
@@ -412,17 +419,17 @@ block, fails one of the two assertions. The first-kill *vanilla* egg cannot disc
 ## Files
 
 ```
-horizon-mod.toml          the only manifest: id, version 0.2.2, api 0.2, side both, [native] pins (11cd443)
+horizon-mod.toml          the only manifest: id, version 0.2.3, api 0.2, side both, [native] pins (11cd443)
 Cargo.toml                one crate; the only dependency is horizon-mod-api from .horizon/sdk/
 src/lib.rs                the one #[mod_api::horizon_mod] impl Hooks: 6 methods
-src/support.rs            the glue + 13 tests (8 kill watch, 5 logger)
+src/support.rs            the glue + 15 tests (8 kill watch, 5 logger, 2 warn lines)
 src/runtime.rs            the pure engine + 13 tests, byte-identical to the retired bundle
 LICENSE, LICENSE-NOTICE.md, README.md, AGENTS.md, .gitignore
 FINDINGS.md, REPIN-AUDIT.md, notes.md
 tools/e2e.sh              fail-capable scenario (GAME=, MODE=default|head, SELFTEST=1,
                           CONTROL_GAME=); run green at 11cd443 in the recut and logger slices
                           below (logger assertions parse the game log's latest.log)
-moredragoneggs.hmod       the deliverable: 20,587 B, sha256 6ea116eb…5eb, 9 entries
+moredragoneggs.hmod       the deliverable: 21,560 B, sha256 736db39c…5f5, 9 entries
 ```
 
 No `assets/` or `data/`: the egg and the wall head are vanilla 26.3 states.
@@ -616,22 +623,120 @@ doubled it); the game logs themselves held 0 kill lines. Fixed in `tools/e2e.sh:
 > inverted SELFTEST (FAIL/EXIT:1), and a CONTROL game whose log holds no mod line.
 > `src/runtime.rs` byte-identical; 26 unit tests. Local-only until maintainer approval.
 
+## Warn lines (0.2.3, 2026-12-11)
+
+The two silent-failure gaps closed at pin **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`**: a
+refused placement and a failed counter write now warn at WARN level through the logger route
+proven in 0.2.2. Evidence: `../_shared/evidence/moredragoneggs/warnlines/` (`sdk-test-red.log`,
+`sdk-fmt-clippy-test.log`, `sdk-build-check-fits.log`, `launcher-build.log`, `e2e-*.log`,
+`legs-combined.log`, `verify-sdk-package.log`).
+
+### Census (silent paths at slice start, pre-change line numbers)
+
+| Path | Where (0.2.2 support.rs) | 0.1.0 warn recovered (retired support.rs) |
+|---|---|---|
+| Egg placement result dropped | `:194` `let _ = level.set_block(...)` (egg) | `:316` `could not place {name} at {pos:?}` on a refused `native_set_block` |
+| Head placement result dropped | `:199` `let _ = level.set_block(...)` (head) | same `:316` line (head goes through the same `place`) |
+| Missing block state skips silently | `:192` / `:198` `if let Some(state) = block_state_id(...)` gates | `:312` `no block state {name} {properties:?}` — folded into the could-not-place line in 0.2.3 (the placement did not land) |
+| Counter write result dropped (seed) | `:151` `write_store(host, count)` → `:320-322` `let _ = …write(...)` | `:204` `write {path}: {error}` from `save` |
+| Counter write result dropped (kill) | `:171` `write_store(host, after)` → same `:320-322` | same `:204` line |
+| Config write warn (0.1.0 only) | n/a — the SDK writes the registered config itself | `:70` `could not write {path}` — no SDK counterpart to restore |
+
+Route confirmed at pin `11cd443`: `ConsoleLevel::Warn` exists (`command/console.rs:10-11`,
+Info/Warn/Error), `Messages::console_log(mod_id, level, line)`
+(`host/services.rs:287-298`) prefixes `[moredragoneggs] ` and writes one line to the server
+log — for Warn, the log shows `[Server thread/WARN]: [moredragoneggs] …` (parsed below).
+`LevelRef::set_block` returns `Result<bool, LevelWriteError>` (`Ok(false)` = vanilla refused,
+e.g. unloaded/out-of-height; the pin's `native_level_write_position`,
+`native_entity_refs.rs:802-814`); `ConfigFiles::write` returns
+`Result<(), ConfigFileError>` whose `Display` is the host's own text
+(`content/config_files.rs:190-206`).
+
+### Formats and wiring (glue only; runtime.rs untouched)
+
+- `place_warn_line(name, pos, placed) -> Option<String>`: `could not place {name} at {pos:?}`
+  (`minecraft:dragon_egg` / `minecraft:dragon_wall_head`, the bare names 0.1.0's `place`
+  printed), `None` when the placement landed. `place()` now computes `placed` as
+  `block_state_id` present **and** `set_block == Ok(true)`, so a missing state, an `Err` and
+  vanilla's `Ok(false)` all warn; it returns `(kill_line, warns)`.
+- `write_warn_line(path, error) -> Option<String>`: `could not write {path}: {error}` — 0.1.0's
+  `write {path}: {error}` (`:204`) read with the `could not write` wording of its config
+  line (`:70`); `{path}` is the SDK's checked relative path (`state.tsv`), not a full
+  filesystem path, as with the 0.2.2 config-line adaptation. `write_store()` returns the
+  warn line (`None` on a clean write); both callers (seed, kill) queue it in
+  `Core.pending_warns` and carry on — a failed write never blocks the kill's placements.
+- `emit(host, level, lines)` takes the `ConsoleLevel`; `level_tick_post` emits pending info,
+  then the queued write warns (0.1.0 logged the write warn from `save`, before the kill
+  line), then the placement warns, then the kill line. `server_started` still emits info only.
+- Unit rules (2 new, **28 total**): could-not-place for egg and head with name+pos and `None`
+  when placed; could-not-write with path+error and `None` on a clean write. Red first:
+  unresolved imports, EXIT:101 (`sdk-test-red.log`) → green 28/28 (`sdk-fmt-clippy-test.log`,
+  EXIT:0; `cargo fmt` + clippy `-D warnings` clean in the same lease).
+
+### Ladder at 11cd443 (slot-leased, `BUILD_LOCAL=1` for every SDK-local step, `CARGO_INCREMENTAL=0`)
+
+| Step | Result |
+|---|---|
+| `cargo test --offline` | **28 passed**, 0 failed (`sdk-fmt-clippy-test.log`, LADDER-EXIT:0) |
+| `cargo clippy --all-targets --offline -- -D warnings` + `cargo fmt --check` | exit 0, same log |
+| `rm -f Cargo.lock && cargo horizon-mod build` ×2 | byte-identical (`sdk-build-check-fits.log`, CMP-IDENTICAL); 9 entries, no packed Cargo.lock |
+| `cargo horizon-mod check` | `moredragoneggs 0.2.3 (native-mod, format native-1/11cd4438…/e59da909…, for 26.3)`, **21,560 B**, sha256 `736db39c6617225afa6ea256f2564a0ccf3ca40093c63854bd3f284ae156e5f5`, CHECK-EXIT:0 |
+| `cargo horizon-mod fits … --build 11cd4438…` (`HORIZON_SDK_BASE=…/sdk/11cd443/channel`) | `11cd443  made for`, FITS-EXIT:0 |
+| `verify-sdk-package` | 1/1 verified (`verify-sdk-package.log`, EXIT:0) |
+
+Package: `moredragoneggs.hmod` — **21,560 B**, sha256
+`736db39c6617225afa6ea256f2564a0ccf3ca40093c63854bd3f284ae156e5f5`, 9 entries, reproducible.
+Publishable: yes, subject to maintainer approval (MIT, rank 0; local-only until approved, §8).
+This slice publishes nothing (the orchestrator appends 0.2.3 to PR #1975). `src/runtime.rs`
+byte-identical (sha256 `4e4c896c…5c2f59`, packed and on disk).
+
+### In-game legs (launcher-built game, `build-slot.sh e2e`, `--headless` — parsed log lines, no screenshot)
+
+The harness chmods the discovered `horizon-mod-data/moredragoneggs/` dir **555** after kill 1,
+so kill 2's counter write fails; it restores **755** before kill 3's reset.
+
+| Leg (log) | Parsed verdicts |
+|---|---|
+| MODE=default + CONTROL (`e2e-default-warnlines.log`) **PASS + EXIT:0** | Kill 2 (natural): state dir `dr-xr-xr-x …/horizon-mod-data/moredragoneggs`; warn line verbatim `[14:20:41] [Server thread/WARN]: [moredragoneggs] could not write state.tsv: Permission denied (os error 13)`; on-disk counter stays `kills\t1`; egg still lands (`egg after kill 2: 67`, kill line `kills=2: egg at [0, 67, 0]` at log line 87 after kills=1 at 28); exactly 1 could-not-write line, 0 could-not-place lines. Kill 3 after restore: clean — no new warn line (still 1), kill lines = 3, clean write lands `kills\t1`. CONTROL: `control log: 0 [moredragoneggs] lines`, no second-kill egg. |
+| MODE=head (`e2e-head-warnlines.log`) **PASS + EXIT:0** | Same refused write: `[14:23:21] [Server thread/WARN]: [moredragoneggs] could not write state.tsv: Permission denied (os error 13)`; egg at 66 **and** head land (`kills=2: egg at [0, 66, 0], dragon head at [0, 65, 1] facing south`, `ctl block` readback `facing=south,powered=false`); kill 3 clean (still 1 warn line, 0 place lines). |
+| SELFTEST=1 (`e2e-default-selftest-warnlines.log`) **FAIL + EXIT:1** | `FAIL: SELFTEST: the could-not-write warn line appeared as it should, so the inverted warn-line assertion fails here` — the scenario can fail on the **warn line**, not only on the egg. |
+
+**Placement-failure leg: not forced, unit-proved.** No deterministic headless trigger exists
+in this harness: a refusal needs an unloaded chunk, an out-of-height cell, a stale/wrong-level
+handle or an unchanged block (`native_entity_refs.rs:802-814`), but the plan's own reads
+(podium heightmap, head-cell scan) resolve in the same pass immediately before the write — any
+manipulation that unloads/moves the podium defeats those reads first, and the podium cells are
+in-height by construction. The could-not-place format and its clean-path (`None`) are therefore
+unit-proved, and both default/head legs assert 0 could-not-place lines on landed placements.
+Coverage: refused counter write `tested` (both modes, WARN parsed); clean counter write
+`tested` (kill 3 both modes + every boot/seed write); refused placement `unit-proved`
+(`place_warn_line`), in-game `blocked(no deterministic headless set_block-refusal trigger)`.
+
+### Changelog (0.2.3, for the submission PR)
+
+> **Silent failures now warn at SDK `11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`.** A refused
+> egg/head placement logs `[moredragoneggs] could not place {name} at {pos}` and a failed
+> `state.tsv` counter write logs `[moredragoneggs] could not write state.tsv: {error}`, both
+> at WARN level through `Messages::console_log` (0.1.0 shapes restored); clean writes and
+> landed placements emit nothing. Proven in game: with the state dir read-only, kill 2 logs
+> the parsed `could not write state.tsv: Permission denied (os error 13)` WARN line while
+> its egg (and head, in head mode) still land and the on-disk counter stays at 1; after
+> restoring writability the next kill logs clean. SELFTEST inverts the warn assertion
+> (FAIL/EXIT:1); the placement format is unit-proved (no deterministic headless refusal
+> trigger). `src/runtime.rs` byte-identical; 28 unit tests. Local-only until maintainer approval.
+
 ## Next slice
 
-Next recorded gap, in table order after the now-closed logger gap: **“`acquire`-level error
-detail is invisible. `set_block` returning `Ok(false)`/`Err` is ignored.”** plus its sibling
-**“The counter's write is best-effort.”** (see [Gaps](#gaps)). Proposal: wire both silent
-failures through the now-proven `console_log` route as Warn lines (0.1.0's shapes:
-`could not place {name} at {pos:?}`, `write {path}: {error}`), with pure line-format unit
-tests first (TDD red), then a fail-capable in-game leg: after boot, make the state folder
-read-only (`chmod` on the discovered `horizon-mod-data/moredragoneggs/` dir), kill the dragon
-with `/kill @e[type=minecraft:ender_dragon]`, and assert the parsed game-log line
-`[moredragoneggs] could not write … state.tsv …` appears while the egg/head placement still
-lands; restore writability and assert the next kill logs clean again. Fits the `logic` tier
-(server glue only, no new hooks). The `set_block`-refusal warn shares the line format; a
-forced refusal leg is included only if a refusal can be produced deterministically headless,
-else it is unit-proven and recorded. The summoned-dragon row stays
-`blocked(no DragonRef fight-dragon predicate)`.
+Restore 0.1.0's two remaining warn lines (Deviation 5): `no podium floor at 0,0`
+(retired support.rs `:179`, when `podium_top` cannot answer) and `no air cell for the dragon
+head around {base:?}` (`:273`, when the four-try head planner finds no cell) — pure
+line-format tests red first, then wire both through `console_log` Warn. Fits tier `logic`
+(server glue only, no new hooks). In-game assertion: MODE=head, fill all four head-candidate
+cells beside the podium with stone before a kill, assert the parsed
+`[moredragoneggs] no air cell for the dragon head around […]` WARN line while the egg still
+lands (the podium-floor line is unit-proved unless a heightmap failure can be forced
+deterministically). The summoned-dragon row stays
+`blocked(no DragonRef fight-dragon predicate)` — re-check it at the next pin before other work.
 
 ## Skills / references used
 
@@ -657,5 +762,13 @@ else it is unit-proven and recorded. The summoned-dragon row stays
 - Beautiful Rust (0.2.2 logger): `rust-best-practices` (pure line rules in glue tests, `mem::take`
   drain, no `unwrap`), `rust-review` (route/phase audit before wiring), `rust-port` (0.1.0 line
   formats as the spec, adaptations recorded).
+- Superpowers (0.2.3 warnlines): `using-superpowers`, `writing-plans` (census → red → wire →
+  ladder → legs order), `test-driven-development` (unresolved-import red EXIT:101 → 28 green),
+  `systematic-debugging` (no deterministic headless `set_block`-refusal trigger, traced through
+  the pin's `native_level_write_position`), `verification-before-completion` (both gates re-run
+  exit 0 before recording).
+- Beautiful Rust (0.2.3 warnlines): `rust-best-practices` (pure `Option<String>` warn rules,
+  clean-path `None`, `mem::take` drain, no `unwrap`), `rust-review` (silent-path census audit
+  before wiring), `rust-port` (0.1.0 warn shapes as the spec, adaptations recorded).
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review, rust-port

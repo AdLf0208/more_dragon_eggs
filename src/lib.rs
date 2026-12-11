@@ -18,8 +18,8 @@ mod support;
 use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
-    self, ConfigLoadingEvent, ConfigReloadingEvent, ConfigUnloadingEvent, Hooks, HostSide,
-    LevelTickPostEvent, RegisterConfigsEvent, ServerHost, ServerStartedEvent,
+    self, ConfigLoadingEvent, ConfigReloadingEvent, ConfigUnloadingEvent, ConsoleLevel, Hooks,
+    HostSide, LevelTickPostEvent, RegisterConfigsEvent, ServerHost, ServerStartedEvent,
 };
 
 #[derive(Default)]
@@ -67,7 +67,7 @@ impl Hooks for Mod {
             core.new_world(&*host);
             core.take_pending()
         };
-        support::emit(&*host, &lines);
+        support::emit(&*host, ConsoleLevel::Info, &lines);
     }
 
     /// After a level's tick pass: the End's pass is where a completed kill is seen and counted, and
@@ -77,17 +77,22 @@ impl Hooks for Mod {
         let HostSide::Server(host) = host else {
             return;
         };
-        let (plan, pending) = {
+        let (plan, pending, pending_warns) = {
             let mut core = self.core();
             let plan = core.pass(&mut *host, event.level);
             // A config reload queues its line outside the World phase; the next pass drains it.
             let pending = core.take_pending();
-            (plan, pending)
+            let pending_warns = core.take_pending_warns();
+            (plan, pending, pending_warns)
         };
-        let mut lines = pending;
+        support::emit(&*host, ConsoleLevel::Info, &pending);
+        // A failed counter write warns first (0.1.0 logged it from `save`, before the kill
+        // line); the placements below warn on a refusal, then the kill line counts the kill.
+        support::emit(&*host, ConsoleLevel::Warn, &pending_warns);
         if let Some(plan) = plan {
-            lines.push(support::place(&mut *host, event.level, plan));
+            let (line, warns) = support::place(&mut *host, event.level, plan);
+            support::emit(&*host, ConsoleLevel::Warn, &warns);
+            support::emit(&*host, ConsoleLevel::Info, &[line]);
         }
-        support::emit(&*host, &lines);
     }
 }

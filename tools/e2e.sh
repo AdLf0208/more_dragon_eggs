@@ -39,6 +39,18 @@
 # first occurrences in that order; SELFTEST=1 inverts the kills=2 line (FAIL/EXIT:1); and the
 # CONTROL_GAME leg's log holds no `[moredragoneggs]` line at all.
 #
+# Warnlines (0.2.3): after kill 1 this script chmods the discovered
+# `horizon-mod-data/moredragoneggs/` dir read-only, so kill 2's counter write fails: the
+# parsed `[moredragoneggs] could not write state.tsv: …` line must appear at WARN level
+# while the port's egg (and, in MODE=head, the head) still land and the on-disk counter
+# stays at kills=1. Restoring writability before kill 3's reset makes kill 3 log clean
+# (no new warn line, its kill line present, the clean write lands kills=1). SELFTEST=1
+# inverts the warn-line assertion -> FAIL/EXIT:1. No placement-failure leg: a refused
+# `set_block` cannot be forced deterministically headless here (the plan's own reads —
+# podium heightmap and head cells — run in the same pass before the write, so unloading
+# or moving the podium defeats the reads first); the could-not-place format is
+# unit-proved in src/support.rs.
+#
 # The pin already places vanilla's first-kill egg on the podium; upstream More Dragon Eggs adds an
 # egg at the same heightmap position on every LATER kill (and, with spawnHead, a wall head on every
 # kill). So the run:
@@ -153,6 +165,14 @@ first_line_no() { # fixed needle -> first matching line number in the game log (
     f=$(game_log)
     [ -n "$f" ] && grep -nF "$1" "$f" 2>/dev/null | head -1 | cut -d: -f1 || echo 0
 }
+count_log() { # fixed needle -> occurrence count in the game log
+    local f n=0
+    f=$(game_log)
+    [ -n "$f" ] && n=$(grep -cF "$1" "$f" 2>/dev/null || true)
+    echo "${n:-0}"
+}
+write_warn_lines() { count_log '[moredragoneggs] could not write state.tsv:'; }
+place_warn_lines() { count_log '[moredragoneggs] could not place '; }
 kill_count() {
     local f
     f=$(state_file) && cat "$f" && return 0
@@ -167,6 +187,8 @@ cleanup() {
     if [ -n "$SCRATCH" ] && [ "${KEEP_SCRATCH:-0}" = 1 ]; then
         echo "KEEP_SCRATCH=1: preserving $SCRATCH (state.tsv: $(find "$SCRATCH" -name state.tsv 2>/dev/null | tr '\n' ' '))"
     elif [ -n "$SCRATCH" ]; then
+        # The warn leg chmods the state dir read-only; give rm its write bit back first.
+        chmod -R u+w "$SCRATCH" 2>/dev/null || true
         rm -rf "$SCRATCH" 2>/dev/null || true
     fi
     echo "EXIT:$STATUS"
@@ -403,6 +425,13 @@ main_leg() {
         echo "podium marker: $(ctl block 0 $EGG 0)"
     fi
 
+    echo "== warn leg: the discovered state dir read-only, so kill 2's counter write must warn =="
+    discover_state
+    STATE_DIR=$(dirname "$DISCOVERED_STATE")
+    echo "state dir before chmod: $(ls -ld "$STATE_DIR") (state: $(kill_count | tr '\n' '|'))"
+    chmod 555 "$STATE_DIR"
+    echo "state dir after chmod 555: $(ls -ld "$STATE_DIR")"
+
     echo "== respawn 1, then kill 2 (natural tick_death path) -> the port must place the egg =="
     respawn_dragon 0 1.5
     echo "kill 2 path: NATURAL damage death (player-sourced killing blow -> Dying -> tick_death removal -> dragon_killed)"
@@ -410,13 +439,15 @@ main_leg() {
     [ "$MODE" = head ] && tp_south
     kill_dragon_natural
     if [ "$SELFTEST" = 1 ]; then
-        # Inverted on purpose: a healthy mod logs `kills=2` here (and places the egg), so this
-        # leg must FAIL on the kill-count line assertion. The dragon is already removed
-        # (kill_dragon_natural polled for it); poll the game log for the line it must contain.
-        if wait_log_line '[moredragoneggs] dragon kill kills=2' 60; then
-            fail "SELFTEST: the kills=2 line appeared as it should, so the inverted kill-count assertion fails here"
+        # Inverted on purpose: a healthy mod logs `kills=2` and the could-not-write warn
+        # here (and places the egg), so this leg must FAIL on the warn-line assertion.
+        # The dragon is already removed (kill_dragon_natural polled for it); poll the
+        # game log for the lines it must contain.
+        if wait_log_line '[moredragoneggs] dragon kill kills=2' 60 \
+            && wait_log_line '[moredragoneggs] could not write state.tsv:' 60; then
+            fail "SELFTEST: the could-not-write warn line appeared as it should, so the inverted warn-line assertion fails here"
         fi
-        echo "SELFTEST: no kills=2 line after kill 2 (an unhealthy run)"
+        echo "SELFTEST: no kills=2/warn line after kill 2 (an unhealthy run)"
         exit 0
     fi
     wait_egg 60 || { ctl blocks 0 50 0 0 90 0 >&2; fail "no egg after the second kill"; }
@@ -426,8 +457,17 @@ main_leg() {
         [ "$SECOND" = "$((EGG + 1))" ] \
             || fail "the second egg is at $SECOND; the engine heightmap above the stone marker at $EGG gives $((EGG + 1))"
     fi
-    echo "state after kill 2: $(kill_count)"
-    [ "$(kill_count)" = $'kills\t2' ] || fail "expected two kills in the state file, got '$(kill_count)'"
+    echo "state after kill 2 (its write was refused): $(kill_count)"
+    [ "$(kill_count)" = $'kills\t1' ] || fail "expected the refused write to leave kills=1 on disk, got '$(kill_count)'"
+    wait_log_line '[moredragoneggs] could not write state.tsv:' 60 \
+        || fail "no could-not-write warn line in the game log after kill 2 (read-only state dir)"
+    WARNLINE=$(grep -F '[moredragoneggs] could not write state.tsv:' "$(game_log)" | head -1)
+    echo "parsed warn line: $WARNLINE"
+    grep -qE 'WARN.*\[moredragoneggs\] could not write state\.tsv:' <<<"$WARNLINE" \
+        || fail "the could-not-write line is not at WARN level: $WARNLINE"
+    [ "$(write_warn_lines)" = 1 ] || fail "expected exactly 1 could-not-write warn line after kill 2, got $(write_warn_lines)"
+    [ "$(place_warn_lines)" = 0 ] || fail "the egg/head landed, so no could-not-place line may appear, got $(place_warn_lines)"
+    echo "warn leg after kill 2: 1 could-not-write warn line at WARN, 0 could-not-place lines, egg/head above landed"
     if [ "$MODE" = head ]; then
         wait_log_line "[moredragoneggs] dragon kill kills=2: egg at [0, $EGG, 0], dragon head at [0, $((EGG - 1)), 1] facing south" 60 \
             || fail "no kills=2 egg+head line in the game log after kill 2"
@@ -454,6 +494,9 @@ main_leg() {
     # Reset the port's REAL state file (discovered before writing anything), plus the guessed
     # STATE path as a belt-and-braces second location.
     discover_state
+    STATE_DIR=$(dirname "$DISCOVERED_STATE")
+    chmod 755 "$STATE_DIR"
+    echo "state dir restored writable: $(ls -ld "$STATE_DIR")"
     printf 'kills\t0\n' > "$DISCOVERED_STATE"
     mkdir -p "$(dirname "$STATE")"
     [ "$STATE" != "$DISCOVERED_STATE" ] && printf 'kills\t0\n' > "$STATE"
@@ -474,14 +517,17 @@ main_leg() {
     for _ in $(seq 60); do [ "$(kill_lines)" -ge 3 ] && break; ctl wait 20 >/dev/null; done
     [ "$(kill_lines)" = 3 ] || fail "expected 3 kill lines after kill 3 (kills=1, kills=2, kills=1 again), got $(kill_lines)"
     echo "kill lines after kill 3: 3 (the reset counter logs kills=1 again)"
+    [ "$(write_warn_lines)" = 1 ] || fail "kill 3 after restoring writability added a could-not-write line (expected still 1, from kill 2), got $(write_warn_lines)"
+    [ "$(place_warn_lines)" = 0 ] || fail "a could-not-place line appeared on the clean kill 3, got $(place_warn_lines)"
+    echo "clean kill 3: no new could-not-write line (still 1, kill 2's), no could-not-place line, kill line present"
     if [ "$MODE" = head ]; then
         HEADS=$(head_count)
         echo "dragon wall heads after kill 3: $HEADS"
         [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 3"
         assert_head_south
-        echo "PASS: head mode - a fresh head on every kill (/kill and natural tick_death alike, cell cleared between kills), an egg only when the state says a dragon died before"
+        echo "PASS: head mode - a fresh head on every kill (/kill and natural tick_death alike, cell cleared between kills), an egg only when the state says a dragon died before; kill 2's refused counter write warned at WARN while egg/head landed, kill 3 clean"
     else
-        echo "PASS: default mode - first-kill vanilla egg only; the port's egg on kill 2 (natural tick_death removal) at the engine heightmap cell; no egg on kill 3 (/kill after a state reset); no head with spawn_head=false"
+        echo "PASS: default mode - first-kill vanilla egg only; the port's egg on kill 2 (natural tick_death removal) at the engine heightmap cell; no egg on kill 3 (/kill after a state reset); no head with spawn_head=false; kill 2's refused counter write warned at WARN while the egg landed, kill 3 clean"
     fi
     ctl quit >/dev/null 2>&1 || true
 }
