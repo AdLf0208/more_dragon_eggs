@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.1 recut at pin 11cd443.
+# In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.5 at pin 7ec3f5b.
 #
 # STATUS: the game must be built by the **launcher** (`ports/tools/launcher-game.sh build
-# moredragoneggs` exports GAME/CTL/CONTROL_GAME for the pin-11cd443 native build). The 0.2.1
-# recut runs this script at 11cd443 (see notes.md); the 0.1.0 `.hnmod` run is historical.
+# moredragoneggs` exports GAME/CTL/CONTROL_GAME for the pin-7ec3f5b native build). Earlier
+# recuts ran this script at their pins (see notes.md); the 0.1.0 `.hnmod` run is historical.
 #
 # Kill paths proved (both, in every MODE):
 #   kill 1 = /kill command removal (immediate dragon_killed): vanilla's first egg, the port's
@@ -51,16 +51,16 @@
 # or moving the podium defeats the reads first); the could-not-place format is
 # unit-proved in src/support.rs.
 #
-# Warnlines2 (0.2.4): in MODE=head, kill 4 (after kill 3, a summoned frozen dragon) fills
-# all four head-candidate cells beside the podium bedrock with stone, so the four-try head
-# search finds no air cell: the parsed `[moredragoneggs] no air cell for the dragon head
-# around […]` line must appear at WARN level while the egg still lands and no head is
-# placed. A summoned dragon is load-bearing — the engine's dragon_killed regenerates the
-# podium cells (place_podium) on every genuine fight kill before the mod's pass, measured
-# in the attempt logs. The podium-floor line has no deterministic
-# headless trigger (the heightmap read resolves in the same pass as the kill); its format
-# and clean-path `None` are unit-proved in src/support.rs, and every leg asserts 0
-# podium-floor lines.
+# Fight-only trigger (0.2.5): `dragon_fight_won` (the engine's setDragonKilled, fight
+# dragon only) is the kill signal; dragon disappearance alone never counts. Both modes
+# prove it with a summoned dragon: MODE=default between kills 1 and 2 (counter at 1:
+# state stays kills=1, no egg, no kill line; SELFTEST=1 inverts this phase first),
+# MODE=head as kill 4 (after kill 3, all four head-candidate cells stone-filled — the
+# summoned removal must still place nothing). The 0.2.4 no-air-cell leg rode the summoned
+# deviation and is retired: place_podium rewrites the candidate cells inside
+# dragon_killed on every genuine fight kill (measured in the 0.2.4 attempt logs), so no
+# genuine in-game trigger exists for that warn; its format stays unit-proved in
+# src/support.rs, and every leg asserts 0 podium-floor lines (likewise unit-proved).
 #
 # The pin already places vanilla's first-kill egg on the podium; upstream More Dragon Eggs adds an
 # egg at the same heightmap position on every LATER kill (and, with spawnHead, a wall head on every
@@ -441,6 +441,35 @@ main_leg() {
         echo "podium marker: $(ctl block 0 $EGG 0)"
     fi
 
+    if [ "$MODE" = default ]; then
+        # Summoned leg (0.2.5): a summoned dragon is not the fight's dragon. With the
+        # counter at 1, its removal must place no egg, record no kill and emit no kill
+        # line — before 0.2.5 the disappearance edge counted it (the recorded
+        # deviation). SELFTEST inverts this phase first, so a healthy run fails here.
+        echo "== summoned leg: summon a dragon, freeze it, kill it with the counter at 1 =="
+        echo "summon reply: $(ctl command "summon minecraft:ender_dragon 0.5 80 0.5")"
+        wait_dragon 60 || fail "the summoned dragon never appeared"
+        echo "freeze reply: $(ctl command "data merge entity @e[type=minecraft:ender_dragon,limit=1] {NoAI:1b}")"
+        ctl wait 20
+        kill_dragon
+        ctl wait 100
+        echo "state after the summoned kill: $(kill_count)"
+        echo "egg after the summoned kill: $(egg_y)"
+        if [ "$SELFTEST" = 1 ]; then
+            if [ "$(kill_count)" = $'kills\t1' ] && [ -z "$(egg_y)" ] && [ "$(kill_lines)" = 1 ]; then
+                fail "SELFTEST: the summoned dragon was correctly ignored (state stays kills=1, no egg, 1 kill line), so the inverted summoned assertion fails here"
+            fi
+            echo "SELFTEST: the summoned dragon counted (an unhealthy run)"
+            exit 0
+        fi
+        [ "$(kill_count)" = $'kills\t1' ] || fail "the summoned dragon counted as a kill: expected the state to stay kills=1, got '$(kill_count)'"
+        [ -z "$(egg_y)" ] || fail "the summoned dragon placed an egg at y=$(egg_y)"
+        [ "$(kill_lines)" = 1 ] || fail "the summoned dragon emitted a kill line (expected still 1, got $(kill_lines))"
+        [ "$(write_warn_lines)" = 0 ] || fail "a could-not-write line appeared on the summoned leg, got $(write_warn_lines)"
+        [ "$(place_warn_lines)" = 0 ] || fail "a could-not-place line appeared on the summoned leg, got $(place_warn_lines)"
+        echo "summoned leg: state stays kills=1, no egg above the stone marker, still 1 kill line"
+    fi
+
     echo "== warn leg: the discovered state dir read-only, so kill 2's counter write must warn =="
     discover_state
     STATE_DIR=$(dirname "$DISCOVERED_STATE")
@@ -549,20 +578,16 @@ main_leg() {
         [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 3"
         assert_head_south
 
-        # Head-air leg (kill 4): with all four head-candidate cells filled with stone,
-        # the four-try search must warn no-air-cell while the egg lands. This leg uses
-        # a SUMMONED dragon, deliberately: measured in the attempts
-        # (e2e-head-warnlines2-attempt-*.log, three fills — before the respawn, after
-        # it on the natural path, and after it with /kill), no stone placed beside the
-        # podium survives a genuine fight kill: the engine's dragon_killed calls
-        # activate_exit_portal -> place_podium (pin dragon.rs:3159, end.rs:937-965),
-        # which rewrites every podium-side cell (air above the portal level) before
-        # this mod's next pass plans the head. A summoned dragon's removal runs no
-        # dragon_killed (the engine ends the fight only for its own dragon), so the
-        # stones stand — this rides the recorded summoned-dragon deviation (notes
-        # Gaps): the port counts it as a kill, which is exactly what the leg needs.
-        # Kills 1-3 above keep the genuine fight-dragon proofs (/kill and natural).
-        echo "== head-air leg: summon a dragon, freeze it, fill all four head-candidate cells with stone =="
+        # Summoned leg (kill 4, 0.2.5): fill all four head-candidate cells with stone,
+        # summon a frozen dragon and kill it. The fight-only trigger must ignore it
+        # entirely: no egg, no head, no kill line, no no-air-cell warn (the planner
+        # never runs — there is no kill to plan for). This replaces the 0.2.4
+        # head-air leg, which rode the summoned deviation: on a genuine fight kill
+        # the engine's dragon_killed calls activate_exit_portal -> place_podium
+        # before our pass, rewriting every candidate cell, so no genuine in-game
+        # no-air-cell trigger exists (see notes.md 0.2.5; the warn format stays
+        # unit-proved).
+        echo "== summoned leg: summon a dragon, freeze it, fill all four head-candidate cells with stone =="
         echo "summon reply: $(ctl command "summon minecraft:ender_dragon 0.5 80 0.5")"
         wait_dragon 60 || fail "the summoned dragon never appeared"
         echo "freeze reply: $(ctl command "data merge entity @e[type=minecraft:ender_dragon,limit=1] {NoAI:1b}")"
@@ -582,38 +607,24 @@ main_leg() {
         done
         echo "dragon still present before kill 4: $(dragon)"
         kill_dragon
-        wait_egg 60 || fail "no egg after kill 4 although the counter stood at 1"
+        ctl wait 100
         echo "egg after kill 4: $(egg_y)"
-        [ "$(egg_y)" = "$EGG" ] || fail "the kill-4 egg is at $(egg_y); the podium heightmap cell is $EGG"
-        wait_log_line "[moredragoneggs] no air cell for the dragon head around [0, $((EGG - 1)), 0]" 60 \
-            || fail "no no-air-cell warn line in the game log after kill 4 (all candidates stone)"
-        AIRLINE=$(grep -F '[moredragoneggs] no air cell for the dragon head around' "$(game_log)" | head -1)
-        echo "parsed air-cell warn line: $AIRLINE"
-        grep -qE "WARN.*\[moredragoneggs\] no air cell for the dragon head around \[0, $((EGG - 1)), 0\]" <<<"$AIRLINE" \
-            || fail "the no-air-cell line is not at WARN level around the podium base: $AIRLINE"
-        [ "$(air_warn_lines)" = 1 ] || fail "expected exactly 1 no-air-cell warn line after kill 4, got $(air_warn_lines)"
-        [ "$(podium_warn_lines)" = 0 ] || fail "a no-podium-floor line appeared although the podium top resolved, got $(podium_warn_lines)"
-        [ "$(place_warn_lines)" = 0 ] || fail "a could-not-place line appeared on kill 4 although the egg landed, got $(place_warn_lines)"
-        [ "$(write_warn_lines)" = 1 ] || fail "kill 4 added a could-not-write line (expected still 1, from kill 2), got $(write_warn_lines)"
-        wait_log_line "[moredragoneggs] dragon kill kills=2: egg at [0, $EGG, 0]" 60 \
-            || fail "no second kills=2 egg line in the game log after kill 4"
-        # The LAST kills=2 line is kill 4's (kill 2 logged the same counter value with
-        # a head): it must be the egg-only line, ending at the egg cell.
-        LASTK2=$(grep -F "[moredragoneggs] dragon kill kills=2:" "$(game_log)" | tail -1)
-        echo "last kills=2 line: $LASTK2"
-        grep -qE "\[moredragoneggs\] dragon kill kills=2: egg at \[0, $EGG, 0\]$" <<<"$LASTK2" \
-            || fail "the last kills=2 line (kill 4) named a head although every candidate cell was stone: $LASTK2"
+        [ -z "$(egg_y)" ] || fail "the summoned dragon placed an egg at y=$(egg_y) although the counter stood at 1 and no fight was won"
+        [ "$(podium_warn_lines)" = 0 ] || fail "a no-podium-floor line appeared on the summoned leg, got $(podium_warn_lines)"
+        [ "$(place_warn_lines)" = 0 ] || fail "a could-not-place line appeared on the summoned leg, got $(place_warn_lines)"
+        [ "$(write_warn_lines)" = 1 ] || fail "the summoned leg added a could-not-write line (expected still 1, from kill 2), got $(write_warn_lines)"
+        [ "$(air_warn_lines)" = 0 ] || fail "a no-air-cell line appeared although no kill was counted (the planner never ran), got $(air_warn_lines)"
         HEADS=$(head_count)
         echo "dragon wall heads after kill 4: $HEADS"
         [ "$HEADS" -eq 0 ] || fail "all four head-candidate cells were stone but a dragon wall head appeared after kill 4"
         echo "state after kill 4: $(kill_count)"
-        [ "$(kill_count)" = $'kills\t2' ] || fail "expected the kill-4 write to record kills=2, got '$(kill_count)'"
-        for _ in $(seq 60); do [ "$(kill_lines)" -ge 4 ] && break; ctl wait 20 >/dev/null; done
-        [ "$(kill_lines)" = 4 ] || fail "expected 4 kill lines after kill 4, got $(kill_lines)"
-        echo "head-air leg after kill 4: 1 no-air-cell warn line at WARN around [0, $((EGG - 1)), 0], egg landed at $EGG, 0 heads, kills=2 recorded"
-        echo "PASS: head mode - a fresh head on kills 1, 2 and 3 (/kill and natural tick_death alike, cells cleared between kills), an egg only when the state says a dragon died before; kill 2's refused counter write warned at WARN while egg/head landed; kill 4 with all four head candidates stone warned no-air-cell at WARN while its egg landed and no head was placed; kill 3 clean"
+        [ "$(kill_count)" = $'kills\t1' ] || fail "expected the summoned kill to leave the counter at kills=1, got '$(kill_count)'"
+        for _ in $(seq 60); do [ "$(kill_lines)" -ge 3 ] && break; ctl wait 20 >/dev/null; done
+        [ "$(kill_lines)" = 3 ] || fail "expected still 3 kill lines after the summoned kill 4, got $(kill_lines)"
+        echo "summoned leg after kill 4: state stays kills=1, no egg, 0 heads, 0 no-air-cell lines, still 3 kill lines"
+        echo "PASS: head mode - a fresh head on kills 1, 2 and 3 (/kill and natural tick_death alike, cells cleared between kills), an egg only when the state says a dragon died before; kill 2's refused counter write warned at WARN while egg/head landed; kill 4 (summoned, all four head candidates stone) counted nothing: no egg, no head, no kill line; kill 3 clean"
     else
-        echo "PASS: default mode - first-kill vanilla egg only; the port's egg on kill 2 (natural tick_death removal) at the engine heightmap cell; no egg on kill 3 (/kill after a state reset); no head with spawn_head=false; kill 2's refused counter write warned at WARN while the egg landed, kill 3 clean"
+        echo "PASS: default mode - first-kill vanilla egg only; a summoned dragon between kills 1 and 2 counted nothing (state stayed kills=1, no egg, no kill line); the port's egg on kill 2 (natural tick_death removal) at the engine heightmap cell; no egg on kill 3 (/kill after a state reset); no head with spawn_head=false; kill 2's refused counter write warned at WARN while the egg landed, kill 3 clean"
     fi
     ctl quit >/dev/null 2>&1 || true
 }

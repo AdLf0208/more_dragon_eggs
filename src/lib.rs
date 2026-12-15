@@ -7,8 +7,8 @@
 //! jar and the repository, `notes.md` the hook map, the gaps and the migration to the SDK format.
 //!
 //! The moments, all in [`support`]: the config is a registered `Server` config; the kill is the
-//! End-pass edge the level itself shows (a dragon under a watching player is gone); the two blocks
-//! are vanilla 26.3 states written when the kill is counted.
+//! fight win `dragon_fight_won` queues (the engine's `setDragonKilled`, fight dragon only),
+//! counted at the next End pass; the two blocks are vanilla 26.3 states written then.
 //!
 //! The rules and their numbers live in [`runtime`], which has no `mod_api` type and is unit-tested
 //! by `cargo test` alone — byte-identical to the retired bundle's `runtime.rs`.
@@ -18,8 +18,9 @@ mod support;
 use std::sync::{Mutex, MutexGuard};
 
 use mod_api::{
-    self, ConfigLoadingEvent, ConfigReloadingEvent, ConfigUnloadingEvent, ConsoleLevel, Hooks,
-    HostSide, LevelTickPostEvent, RegisterConfigsEvent, ServerHost, ServerStartedEvent,
+    self, ConfigLoadingEvent, ConfigReloadingEvent, ConfigUnloadingEvent, ConsoleLevel,
+    DragonFightWonEvent, Hooks, HostSide, LevelHost, LevelTickPostEvent, RegisterConfigsEvent,
+    ServerHost, ServerStartedEvent,
 };
 
 #[derive(Default)]
@@ -68,6 +69,19 @@ impl Hooks for Mod {
             core.take_pending()
         };
         support::emit(&*host, ConsoleLevel::Info, &lines);
+    }
+
+    /// The Ender Dragon fight was won (`setDragonKilled`, on every win, fight dragon only):
+    /// queue the kill for the next End pass. No egg answer (`None`): the engine's own
+    /// first-kill egg stays the engine's, and this mod's later eggs are placed by the pass
+    /// from the counter, exactly as upstream's mixin places them beside vanilla's.
+    fn dragon_fight_won(
+        &self,
+        _level: &dyn LevelHost,
+        _event: &mut DragonFightWonEvent,
+    ) -> Option<bool> {
+        self.core().note_fight_won();
+        None
     }
 
     /// After a level's tick pass: the End's pass is where a completed kill is seen and counted, and

@@ -4,17 +4,15 @@
 //! where vanilla's `previouslyKilled` flag is still false on the first kill: it places an egg when
 //! the flag is true (every kill after the first) and always calls `PlaceDragonHead`.
 //!
-//! The SDK has no dragon-death moment — `living_death` and `living_death_post` say so themselves
-//! ("The ender dragon uses a separate death sequence and fires neither living death hook") — and
-//! `dragon_egg_form` only reports the *first* egg (`dragon.rs:2841-2862` places it inside
-//! `dragon_killed`, guarded by `!previously_killed`). What the level does show is the dragon
-//! itself, so the kill is the edge "a dragon stood in the End at the last pass and is gone at this
-//! one, with a player still in the level". Horizon ends the fight (`dragon_killed`, the engine's
-//! `setDragonKilled`) only from a dragon's removal, on both paths — the death flight's 200th tick
-//! and `/kill` — and the arena's chunk ticket is held while a player watches (`Fight::arena_watched`,
-//! `dragon.rs:150-158`), so a dragon that disappears under a watching player was killed. A level
-//! that closes with nobody in it removes the dragon too, which is why a pass with no player is not
-//! a kill.
+//! `living_death` never fires for the dragon (its own doc says the dragon's death sequence is
+//! separate), and `dragon_egg_form` only reports the *first* egg. The every-win moment is
+//! `dragon_fight_won`: the engine asks it inside `dragon_killed` (`setDragonKilled`, the exact
+//! upstream injection point) on every fight win, fight dragon only — a summoned dragon's removal
+//! never reaches it. The hook only queues the win; the End pass that follows counts the kill and
+//! plans the writes, so observations (the counter seed) stay in the level pass. Dragon
+//! disappearance alone proves nothing any more: it is also what a summoned dragon or a closing
+//! level looks like (0.2.5; before that the disappearance edge was the kill signal, and a
+//! summoned dragon counted as a kill — the deviation this replaces).
 use mod_api::{
     BlockUpdateFlags, Config, ConfigFile, ConfigKind, ConfigPath, ConsoleLevel, EntityRef,
     Heightmap, Host, LevelRef, PlayerRef, ServerHost,
@@ -37,6 +35,12 @@ pub struct Core {
     pending: Vec<String>,
     /// Warn lines for a failed counter write, drained like `pending` at the same pass.
     pending_warns: Vec<String>,
+    /// A fight win queued by `dragon_fight_won` (outside any level pass), consumed by the next
+    /// End pass. A bool, not a count: wins are a tick apart at most, and one pass counts at most
+    /// the wins it has not seen — two wins between passes still queue once per pass drain, but
+    /// the counter is re-read from the file each kill, and a second win cannot land before the
+    /// next pass runs (the dragon must respawn first).
+    fight_won: bool,
 }
 
 /// What one End pass decides, from the level and the watch.
@@ -46,41 +50,26 @@ pub enum Edge {
     Nothing,
     /// The first sight of this world's dragon: seed the kill counter.
     Seed { previously_killed: bool },
-    /// A dragon under a watching player is gone: one kill completed.
-    Killed,
 }
 
-/// The per-world watch: whether a dragon stood in the End at the last pass, and whether the kill
-/// counter has been seeded for this world.
+/// The per-world watch: whether the kill counter has been seeded for this world. Presence is
+/// observed only for that seed; a kill is never inferred from a dragon's disappearance.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fight {
-    dragon: bool,
     seeded: bool,
 }
 
 impl Fight {
     /// One End pass, from what the level shows. `previously_killed` is
-    /// `EnderDragonFight.hasPreviouslyKilledDragon` for a dragon in the level (`None` without one),
-    /// and `players` is how many players the End holds now.
-    pub fn observe(
-        &mut self,
-        present: bool,
-        previously_killed: Option<bool>,
-        players: usize,
-    ) -> Edge {
-        if present {
-            self.dragon = true;
-            if self.seeded {
-                return Edge::Nothing;
-            }
+    /// `EnderDragonFight.hasPreviouslyKilledDragon` for a dragon in the level (`None` without one).
+    pub fn observe(&mut self, present: bool, previously_killed: Option<bool>) -> Edge {
+        if present && !self.seeded {
             self.seeded = true;
             return Edge::Seed {
                 previously_killed: previously_killed.unwrap_or(false),
             };
         }
-        let killed = self.dragon && players > 0;
-        self.dragon = false;
-        if killed { Edge::Killed } else { Edge::Nothing }
+        Edge::Nothing
     }
 }
 
@@ -134,8 +123,21 @@ impl Core {
         self.pending.push(world_log_line(read_store(host)));
     }
 
-    /// One End pass: seed the counter on the first sight of the dragon, and on the kill edge resolve
-    /// the writes. Reads only; the caller drops the lock before [`place`].
+    /// The fight was won (`dragon_fight_won`, inside the engine's `dragon_killed`): queue the
+    /// kill for the next End pass. Queuing only — the hook runs inside the game's own
+    /// `dragon_killed`, where no level read or write of ours belongs.
+    pub fn note_fight_won(&mut self) {
+        self.fight_won = true;
+    }
+
+    /// Drains the queued fight win: `true` once per win, then `false` until the next one.
+    pub fn take_fight_won(&mut self) -> bool {
+        std::mem::take(&mut self.fight_won)
+    }
+
+    /// One End pass: seed the counter on the first sight of the dragon, and when a fight win is
+    /// queued, count it and resolve the writes. Reads only; the caller drops the lock before
+    /// [`place`].
     pub fn pass(&mut self, host: &mut dyn ServerHost, level: LevelRef) -> Option<Plan> {
         let dimension = level.dimension().id(&*host)?;
         if dimension != runtime::THE_END {
@@ -143,19 +145,16 @@ impl Core {
         }
         let players = level.online_players(&*host).unwrap_or_default();
         let (present, previously_killed) = scan(host, level)?;
-        match self
-            .fight
-            .observe(present, previously_killed, players.len())
-        {
-            Edge::Nothing => None,
-            Edge::Seed { previously_killed } => {
-                let count = read_store(host).unwrap_or_else(|| runtime::adopt(previously_killed));
-                if let Some(warn) = write_store(host, count) {
-                    self.pending_warns.push(warn);
-                }
-                None
+        if let Edge::Seed { previously_killed } = self.fight.observe(present, previously_killed) {
+            let count = read_store(host).unwrap_or_else(|| runtime::adopt(previously_killed));
+            if let Some(warn) = write_store(host, count) {
+                self.pending_warns.push(warn);
             }
-            Edge::Killed => self.kill(host, level, &dimension, &players),
+        }
+        if self.take_fight_won() {
+            self.kill(host, level, &dimension, &players)
+        } else {
+            None
         }
     }
 
@@ -450,7 +449,7 @@ mod tests {
     fn the_first_sight_seeds_the_counter() {
         let mut fight = Fight::default();
         assert_eq!(
-            fight.observe(true, Some(false), 1),
+            fight.observe(true, Some(false)),
             Edge::Seed {
                 previously_killed: false
             }
@@ -461,7 +460,7 @@ mod tests {
     fn a_world_whose_first_kill_predates_the_port_seeds_one() {
         let mut fight = Fight::default();
         assert_eq!(
-            fight.observe(true, Some(true), 1),
+            fight.observe(true, Some(true)),
             Edge::Seed {
                 previously_killed: true
             }
@@ -472,57 +471,54 @@ mod tests {
     fn a_fight_that_cannot_answer_still_counts_as_presence() {
         let mut fight = Fight::default();
         assert_eq!(
-            fight.observe(true, None, 1),
+            fight.observe(true, None),
             Edge::Seed {
                 previously_killed: false
             }
         );
-        assert_eq!(fight.observe(true, None, 1), Edge::Nothing);
-        assert_eq!(fight.observe(false, None, 1), Edge::Killed);
+        assert_eq!(fight.observe(true, None), Edge::Nothing);
+        // Presence alone never counts a kill: only a fight win does (below).
+        assert_eq!(fight.observe(false, None), Edge::Nothing);
     }
 
     #[test]
     fn a_dragon_that_stays_is_not_a_kill() {
         let mut fight = Fight::default();
-        let _ = fight.observe(true, Some(false), 1);
+        let _ = fight.observe(true, Some(false));
         for _ in 0..200 {
-            assert_eq!(fight.observe(true, Some(false), 1), Edge::Nothing);
+            assert_eq!(fight.observe(true, Some(false)), Edge::Nothing);
         }
     }
 
     #[test]
-    fn a_dragon_that_leaves_under_a_player_is_one_kill() {
+    fn a_dragon_that_leaves_is_not_a_kill_by_itself() {
+        // The old observation counted this edge; a summoned dragon's removal (or a
+        // level closing) has the same shape, so disappearance proves nothing. The
+        // fight win is the only kill signal (0.2.5).
         let mut fight = Fight::default();
-        let _ = fight.observe(true, Some(false), 1);
-        assert_eq!(fight.observe(false, None, 1), Edge::Killed);
-        // The second pass with no dragon is the same kill, not another one.
-        assert_eq!(fight.observe(false, None, 1), Edge::Nothing);
+        let _ = fight.observe(true, Some(false));
+        assert_eq!(fight.observe(false, None), Edge::Nothing);
+        assert_eq!(fight.observe(false, None), Edge::Nothing);
     }
 
     #[test]
-    fn a_dragon_that_leaves_with_nobody_watching_is_not_a_kill() {
-        // A level closing with nobody in it removes the dragon; that is not a death.
+    fn a_respawned_dragon_does_not_rearm_anything() {
         let mut fight = Fight::default();
-        let _ = fight.observe(true, Some(false), 1);
-        assert_eq!(fight.observe(false, None, 0), Edge::Nothing);
-    }
-
-    #[test]
-    fn a_dragon_seen_before_the_level_emptied_is_not_a_kill_either() {
-        let mut fight = Fight::default();
-        let _ = fight.observe(true, Some(false), 2);
-        assert_eq!(fight.observe(false, None, 1), Edge::Killed);
-        assert_eq!(fight.observe(false, None, 0), Edge::Nothing);
-    }
-
-    #[test]
-    fn a_respawned_dragon_arms_the_next_kill() {
-        let mut fight = Fight::default();
-        let _ = fight.observe(true, Some(false), 1);
-        assert_eq!(fight.observe(false, None, 1), Edge::Killed);
+        let _ = fight.observe(true, Some(false));
+        assert_eq!(fight.observe(false, None), Edge::Nothing);
         // The respawn: a dragon again, and the counter is seeded already.
-        assert_eq!(fight.observe(true, Some(true), 1), Edge::Nothing);
-        assert_eq!(fight.observe(false, None, 1), Edge::Killed);
+        assert_eq!(fight.observe(true, Some(true)), Edge::Nothing);
+        assert_eq!(fight.observe(false, None), Edge::Nothing);
+    }
+
+    #[test]
+    fn a_fight_win_queues_exactly_one_kill() {
+        let mut core = Core::default();
+        assert!(!core.take_fight_won());
+        core.note_fight_won();
+        assert!(core.take_fight_won());
+        // Drained: the same win is never counted twice.
+        assert!(!core.take_fight_won());
     }
 
     #[test]

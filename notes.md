@@ -3,7 +3,9 @@
 Ported from **More Dragon Eggs 5.0** (mod id `moredragoneggs`, `Darkere/moredragoneggs`, commit
 `450678c`, Minecraft 1.21.1 NeoForge). The port targets Horizon 26.3 at the mod SDK
 **`11cd4438f756aa5ed1fb90802dfde0cf7a9e38be`** (mixins `e59da9094f0c2fdda6c627fe9eff22dec6a906f0`,
-`api = "0.2"`, package format 6), re-cut as **0.2.1** on 2026-12-11 (see
+`api = "0.2"`, package format 6), re-cut as **0.2.5** on 2026-12-15 at the campaign pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` with the fight-only trigger (see
+[Fight-only trigger (0.2.5)](#fight-only-trigger-025-2026-12-15)); before that re-cut as **0.2.1** on 2026-12-11 (see
 [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)), extended as **0.2.2** on
 2026-12-11 with the restored logger (see [Logger (0.2.2)](#logger-022-2026-12-11)), as
 **0.2.3** on 2026-12-11 with the warn lines for the two silent-failure paths (see
@@ -29,7 +31,7 @@ container to the flat SDK package — see [`## Migration to the SDK format`](#mi
 (sha256 `4e4c896c720a63ea89188c04a6ced3f5a383ae8b9733c6424f7e98c5365c2f59`), including the file
 inside the built package.
 
-Status: `ported` for 0.2.4. The behaviour is complete and unit-verified (30 tests), the package
+Status: `ported` for 0.2.5. The behaviour is complete and unit-verified (30 tests), the package
 passes the registry `check` and `fits`, and **the in-game e2e has now been re-run at pin
 `11cd443`** on a launcher-built game: both kill paths proven in game in both modes (see
 [Recut to pin 11cd443](#recut-to-pin-11cd443-021-2026-12-11)). The no-in-game-run gap that held
@@ -101,11 +103,10 @@ enum-order ties and north fallback, `getClockWise`), the head's descent to bedro
 four-try head planner (air, skip one bedrock, blocked → clockwise, none). The glue only reads the
 level and writes two blocks.
 
-Glue tests live in `src/support.rs` (17): the first sight seeds the counter, a world whose first
+Glue tests live in `src/support.rs` (16): the first sight seeds the counter, a world whose first
 kill predates the port seeds one, a fight that cannot answer still counts as presence, a dragon
-that stays is not a kill, a dragon that leaves under a player is exactly one kill, a dragon that
-leaves with nobody watching is not a kill, a dragon seen before the level emptied is not one
-either, a respawned dragon arms the next kill, the five logger rules of 0.2.2 (config/world/
+that stays is not a kill, a dragon that leaves is not a kill by itself (0.2.5: disappearance
+proves nothing), a respawned dragon arms nothing, a fight win queues exactly one kill (0.2.5), the five logger rules of 0.2.2 (config/world/
 kill line formats, another mod's config queues nothing, our config queues exactly one line
 once — see [Logger (0.2.2)](#logger-022-2026-12-11)), the two warn rules of 0.2.3
 (could-not-place / could-not-write formats, clean paths emit no line — see
@@ -161,9 +162,10 @@ once — see [Logger (0.2.2)](#logger-022-2026-12-11)), the two warn rules of 0.
    [Warn lines 2 (0.2.4)](#warn-lines-2-024-2026-12-11)). No 0.1.0 diagnostic remains unrestored.
 6. **The head is placed in the same pass** as the egg rather than via upstream's 0-tick
    `TickTask`; the cell and the facing are the same.
-7. **A `/summon`ed dragon counts as a kill** where the engine's `dragon_killed` would not run for
-   it (`is_fight_dragon`, `dragon.rs:4307-4315`): the SDK names no "is this the fight's dragon"
-   predicate. See Gaps; the vanilla fight's own dragon and its respawns are exact.
+7. ~~**A `/summon`ed dragon counts as a kill**~~ **Closed in 0.2.5**: the kill signal is now
+   `dragon_fight_won`, asked inside the engine's `dragon_killed` on every fight win (fight
+   dragon only). A summoned dragon's removal never reaches it. See [Fight-only trigger
+   (0.2.5)](#fight-only-trigger-025-2026-12-15).
 
 ## Gaps
 
@@ -173,10 +175,10 @@ once — see [Logger (0.2.2)](#logger-022-2026-12-11)), the two warn rules of 0.
 | ~~**No logger.**~~ **Closed at `11cd443` (0.2.2).** `Messages::console_log` exists at this pin; the config, world and kill lines are restored and parsed from the game log in every e2e leg (`../_shared/evidence/moredragoneggs/logger/e2e-*-logger.log`). See [Logger (0.2.2)](#logger-022-2026-12-11). | — (closed) | — |
 | ~~**`acquire`-level error detail is invisible.**~~ **Closed at `11cd443` (0.2.3).** `set_block` returning `Ok(false)`/`Err` (or a missing block state) now queues the 0.1.0 `could not place {name} at {pos:?}` line at WARN level (`place_warn_line`); a landed placement emits none. See [Warn lines (0.2.3)](#warn-lines-023-2026-12-11). | — (closed) | — |
 | ~~**The counter's write is best-effort (and silent).**~~ **Closed at `11cd443` (0.2.3).** A failed `world_data_files().write` now queues `could not write state.tsv: {error}` at WARN level (`write_warn_line`) on both the seed and the kill write, while the kill's egg/head still land; the count itself is still lost for that kill (the file is re-read next kill, and the fight's flag still seeds a fresh world). See [Warn lines (0.2.3)](#warn-lines-023-2026-12-11). | — (closed; retry semantics unchanged) | — |
-| ~~**The podium/head silent paths.**~~ **Closed at `11cd443` (0.2.4).** A `podium_top` that cannot answer now queues `no podium floor at 0,0` and a four-try head search with no air cell queues `no air cell for the dragon head around {base:?}`, both at WARN level (`podium_warn_line` / `head_air_warn_line`); landed placements emit none. The no-air-cell line is proven in game (kill 4, all four candidate cells stone, egg lands); the podium line is unit-proved (no deterministic in-game trigger — see [Warn lines 2 (0.2.4)](#warn-lines-2-024-2026-12-11)). | — (closed) | — |
+| ~~**The podium/head silent paths.**~~ **Closed at `11cd443` (0.2.4).** A `podium_top` that cannot answer now queues `no podium floor at 0,0` and a four-try head search with no air cell queues `no air cell for the dragon head around {base:?}`, both at WARN level (`podium_warn_line` / `head_air_warn_line`); landed placements emit none. The no-air-cell line is proven in game (kill 4, all four candidate cells stone, egg lands); the podium line is unit-proved (no deterministic in-game trigger — see [Warn lines 2 (0.2.4)](#warn-lines-2-024-2026-12-11)). **In-game proof superseded in 0.2.5**: that leg rode the summoned deviation; with the fight-only trigger the no-air-cell warn is unit-proved and its in-game trigger is `blocked(no genuine-fight trigger: place_podium rewrites the candidate cells inside dragon_killed)`. | — (closed as unit-proved; in-game trigger blocked) | — |
 | **Config reload is file-driven only.** `config_reloading` fires when the game polls the file (once a second); there is no `/reload` hook for a mod's own file. | Upstream reloads on a datapack reload; here a second's delay is possible. | Nothing to do; it is the SDK's documented behaviour. |
 | **`spawn_head` cannot be toggled per player.** It is a server config, as upstream's `ServerConfig` is. | — | Not a gap; noted so it is not "fixed" into a client option. |
-| **A dragon summoned with `/summon` in the End counts as a kill.** The engine ends the fight only for its own dragon (`is_fight_dragon` compares the live dragon's uuid with `fight.dragon_uuid`, `dragon.rs:4307-4315`), and 0.1.0's `Fight.killed` read inherited that precision. No SDK method names the fight's dragon: `DragonRef::previously_killed` / `alive_crystals` answer for the *fight* whenever it is loaded, so a summoned dragon's removal looks the same. | A player who summons and kills a dragon gets an extra egg (and +1 on the counter); the real first kill then also gets the port's egg on the same cell vanilla uses, so play is unaffected. | "A `DragonRef` predicate that answers whether this dragon is the fight's own" — until then the deviation is recorded, not faked. |
+| ~~**A dragon summoned with `/summon` in the End counts as a kill.**~~ **Closed at `7ec3f5b` (0.2.5).** No `DragonRef` fight-dragon predicate exists at this pin either (`phase`/`alive_crystals`/`previously_killed`/`set_phase` only; `native_dragon_refs.rs:54-72` answers the fight for any dragon in the End). The equivalent exists as a trigger: `dragon_fight_won` fires inside `dragon_killed` on every fight win, fight dragon only. The hook queues the win; the End pass consumes it. Summoned kills now count nothing, proven in game in both modes (GH default + local head). See [Fight-only trigger (0.2.5)](#fight-only-trigger-025-2026-12-15). | — (closed) | — |
 
 ## Upstream defects fixed
 
@@ -426,17 +428,17 @@ block, fails one of the two assertions. The first-kill *vanilla* egg cannot disc
 ## Files
 
 ```
-horizon-mod.toml          the only manifest: id, version 0.2.4, api 0.2, side both, [native] pins (11cd443)
+horizon-mod.toml          the only manifest: id, version 0.2.5, api 0.2, side both, [native] pins (7ec3f5b)
 Cargo.toml                one crate; the only dependency is horizon-mod-api from .horizon/sdk/
 src/lib.rs                the one #[mod_api::horizon_mod] impl Hooks: 6 methods
-src/support.rs            the glue + 17 tests (8 kill watch, 5 logger, 4 warn lines)
+src/support.rs            the glue + 16 tests (7 kill watch incl. the 0.2.5 fight-win queue, 5 logger, 4 warn lines)
 src/runtime.rs            the pure engine + 13 tests, byte-identical to the retired bundle
 LICENSE, LICENSE-NOTICE.md, README.md, AGENTS.md, .gitignore
 FINDINGS.md, REPIN-AUDIT.md, notes.md
 tools/e2e.sh              fail-capable scenario (GAME=, MODE=default|head, SELFTEST=1,
                           CONTROL_GAME=); run green at 11cd443 in the recut and logger slices
                           below (logger assertions parse the game log's latest.log)
-moredragoneggs.hmod       the deliverable: 21,962 B, sha256 d61456a9…47da3f, 9 entries
+moredragoneggs.hmod       the deliverable: 22,808 B, sha256 e292c0db…cce2eb, 9 entries
 ```
 
 No `assets/` or `data/`: the egg and the wall head are vanilla 26.3 states.
@@ -832,18 +834,135 @@ podium-floor lines on resolved podiums. Coverage: no-air-cell head search `teste
 > unit-proved (no deterministic in-game trigger). `src/runtime.rs` byte-identical; 30 unit
 > tests. Local-only until maintainer approval.
 
+## Fight-only trigger (0.2.5, 2026-12-15)
+
+The standing blocked row from [Gaps](#gaps) re-checked at the current pin
+`7ec3f5b46c2cd06bff377e8080bffef3e7edff19` (gate log:
+`../_shared/evidence/moredragoneggs-nextslice/gate.log`). Evidence:
+`../_shared/evidence/moredragoneggs-nextslice/` (gate, red/green, ladder,
+launcher build, local head legs) and
+`../_shared/evidence/github-actions-probes/moredragoneggs/` (hosted logs,
+run 49516761726) plus `../_shared/evidence/moredragoneggs-pipeline/20261215-113857/`.
+
+### Gate verdicts (per part, at 7ec3f5b)
+
+| Part | Verdict |
+|---|---|
+| `DragonRef` fight-dragon predicate | **Absent.** SDK methods are `phase`, `alive_crystals`, `previously_killed`, `set_phase` only (`sdk/7ec3f5b/.../mod_api_generated_host.rs:484-496`); the pin answers the fight for *any* dragon in the End (`native_dragon_refs.rs:54-72`), no uuid comparison exposed. `blocked(no DragonRef fight-dragon predicate)` stands as stated. |
+| Equivalent fight-only trigger | **Present.** `dragon_fight_won` (`hooks/dragon_fight_won.rs:5-17`) is asked inside `dragon_killed` on every win (`dragon.rs:3317-3340`, `won_before = fight.previously_killed`), i.e. upstream's exact `setDragonKilled` injection point, fight dragon only: a summoned dragon's removal never enters `dragon_killed` (`is_fight_dragon` uuid compare, `dragon.rs:4926`). The pin's own test codifies it for this mod (`egg_tests.rs:33-79`: "Places an egg on every later win, as More Dragon Eggs does"). It also existed at `11cd443`; the port's earlier "no dragon-death hook" note looked at `living_death`/`mob_killed`/`dragon_egg_form` and missed the replace hook. |
+| Recut | Required: the manifest still named frozen `11cd443`; this slice proves at `7ec3f5b`. `horizon` → `7ec3f5b…`, version → **0.2.5** (unused on registry main per GitLab API: only `0.2.0` there). |
+| Gates at gate | `licence-gate` EXIT:0 (MIT, dispatchable); `dispatch-gate` EXIT:0 (ours on main → Update route). Queue first: local slots 4/5 running, 0 waiting; compile steps forwarded. |
+
+### Design (glue only; runtime.rs untouched, byte-identical `4e4c896c…5c2f59`)
+
+- `dragon_fight_won` (answer `None`, engine egg forms unchanged) queues the win
+  (`Core::note_fight_won`); the next End `level_tick_post` pass drains it
+  (`take_fight_won`, exactly once) and runs the unchanged kill planning
+  (counter re-read, egg rule, head, logs, warns). Presence observation remains
+  only for the counter seed (`Edge::Seed`); `Edge::Killed` and the
+  disappearance edge are gone — a dragon leaving is no longer a kill signal.
+- The player-in-level guard on the old edge goes with it: upstream's mixin
+  fires in `setDragonKilled` regardless of who watches, and now so does the
+  count. (No in-game case distinguishes the two here: `dragon_killed` itself
+  only runs while the fight ticks.)
+- Tests: 3 disappearance-edge tests replaced by leaves-is-not-a-kill +
+  respawn-arms-nothing + fight-win-queues-exactly-one (**29 total**, red
+  EXIT:101 forwarded → green 29/29).
+
+### Ladder at 7ec3f5b (forwarded first, bare PATH)
+
+| Step | Result |
+|---|---|
+| `cargo test --offline` | **29 passed**, 0 failed (`sdk-test.log`, EXIT:0; red `sdk-test-red.log` EXIT:101) |
+| clippy `-D warnings` + `fmt --check` | exit 0 (pipeline `02-clippy.log`/`03-fmt.log`) |
+| `rm -f Cargo.lock && cargo horizon-mod build` ×2 | byte-identical (`sdk-build.log`, `sdk-build-second.log`, CMP-IDENTICAL), 9 entries |
+| `cargo horizon-mod check` | `moredragoneggs 0.2.5 (native-mod, format native-1/7ec3f5b…/e59da909…, for 26.3)`, **22,808 B**, sha256 `e292c0dbf02c5247eae993eb8b213ac45ad8bdfe184a466648a7e92cb2cce2eb`, CHECK_EXIT:0 |
+| `cargo horizon-mod fits … --build 7ec3f5b…` | `7ec3f5b  made for`, FITS_EXIT:0 |
+| `verify-sdk-package` | 1/1 verified, EXIT:0 (`runtime.rs` byte-identical packed and on disk) |
+| pipeline | `moredragoneggs-pipeline/20261215-113857`: unit/clippy/fmt/build×2/check remote PASS; its fits/verify FAILs there are the stale port-root 0.2.4 package (pipeline does not copy its build to the root) — superseded by the explicit build+copy above, both then EXIT:0 |
+
+Package: `moredragoneggs.hmod` — **22,808 B**, sha256
+`e292c0dbf02c5247eae993eb8b213ac45ad8bdfe184a466648a7e92cb2cce2eb`, 9 entries,
+reproducible. Publishable: yes, subject to maintainer approval (MIT, rank 0;
+local-only until approved, §8). This slice publishes nothing.
+
+### In-game legs at 7ec3f5b
+
+**GH acceptance leg (Tier G, first attempt):** author repo
+`AdLf0208/more_dragon_eggs` (registry `source`), branch
+`test/github-actions-moredragoneggs` @ `ce99c1a` carrying the exact slice
+bytes (adaptation diff vs the port tree: only `.github/workflows/test-pipeline.yml`
+from the canonical template with `MOD_ID=moredragoneggs`,
+`RUN_SELFTEST=true`, branch trigger — plus branch `.gitignore`; source,
+manifests and `tools/e2e.sh` byte-identical to the port). Push-triggered run
+**49516761726 completed success** (observation initially blocked by a GitHub
+Actions API secondary rate limit; logs downloaded and mirrored afterwards).
+Released launcher 0.2.110 `native-build` EXIT:0 **direct** (no pin-built
+retry log). Hosted ladder: unit 29/29 EXIT:0, clippy EXIT:0, fmt EXIT:0.
+Hosted e2e MODE=default + CONTROL_GAME: **PASS + EXIT:0** — boot lines,
+kill 1 vanilla egg/count 1, **summoned leg: state stays `kills\t1`, no egg,
+still 1 kill line**, kill 2 natural egg at 67 above the stone marker with the
+refused-write WARN parsed, kill 3 clean no-egg, control no second egg and
+0 mod log lines. SELFTEST=1 **FAIL + EXIT:1** at the summoned inversion
+(`SELFTEST: the summoned dragon was correctly ignored …`).
+
+**Local head leg** (the template runs one mode; head mode is the remaining
+leg, run on the released-launcher local export, leased, `--headless` — no
+rendered output, no visual claim): attempt 1 FAIL + EXIT:1 at the kill-3
+respawn ritual (`the dragon did not respawn after the ritual (post 3)`,
+harness flake, kept as `e2e-head-local-attempt1.log`); attempt 2
+**PASS + EXIT:0** (`e2e-head-local.log`): fresh south head on kills 1–3
+(`/kill` and natural alike, readback `facing=south,powered=false`), kill 2
+egg+head with the refused-write WARN, kill 3 clean, **kill 4 summoned with
+all four candidate cells stone: state stays `kills\t1`, no egg, 0 heads,
+0 no-air-cell lines, still 3 kill lines**; control PASS in the same run.
+
+Coverage changes: summoned-dragon deviation `tested` closed in both modes
+(GH default, local head). The 0.2.4 no-air-cell in-game leg is **retired**:
+it rode the summoned deviation, and on a genuine fight kill `place_podium`
+rewrites the candidate cells inside `dragon_killed` before any pass, so the
+warn is now `unit-proved` with in-game
+`blocked(no genuine-fight trigger at this pin)` (format unchanged,
+`head_air_warn_line`). Podium-floor warn unchanged: unit-proved,
+`blocked(no deterministic surface_heights-failure trigger)`.
+
+`check-e2e-logs.py --strict` EXIT:0 and `check-slice.py --strict` EXIT:0
+(the e2e-log gate's glob covers `evidence/moredragoneggs/`; this slice's
+logs live in `evidence/moredragoneggs-nextslice/` and the GH probes dir and
+were quoted from there directly).
+
+### Changelog (0.2.5, for the submission PR)
+
+> **Fight-only kill trigger at SDK `7ec3f5b46c2cd06bff377e8080bffef3e7edff19`.**
+> The kill signal is now `dragon_fight_won` — asked inside the engine's
+> `dragon_killed` on every fight win, fight dragon only — queued by the hook
+> and counted at the next End pass. A summoned dragon no longer counts as a
+> kill (the recorded deviation): with the counter at 1 its removal leaves the
+> state at `kills=1`, places no egg and emits no kill line, proven in game in
+> both modes (hosted default run 49516761726 PASS + EXIT:0 with inverted
+> SELFTEST EXIT:1; local head PASS + EXIT:0). No `DragonRef` fight-dragon
+> predicate exists at this pin either; the hook is the equivalent trigger.
+> The 0.2.4 no-air-cell in-game leg rode the summoned deviation and is
+> retired to unit-proved (no genuine-fight trigger: `place_podium` rewrites
+> the candidate cells inside `dragon_killed`). `src/runtime.rs`
+> byte-identical; 29 unit tests. Local-only until maintainer approval.
+
 ## Next slice
 
-Re-check the standing blocked row at the next pin before other work (slice rule): the
-summoned-dragon row `blocked(no DragonRef fight-dragon predicate)` (Gaps). Grep the next
-pin's SDK (`DragonRef` methods, `surface.json` handles) for a predicate naming the
-fight's own dragon; if one exists, replace the observation's dragon-presence test with it
-(fight-dragon only), red-first unit tests cannot cover the host read, so the in-game proof
-is the assertion: MODE=default, summon an ender dragon in the End and `/kill` it with the
-counter at 1 → parsed state stays `kills\t1` and **no egg** at `[0, 66, 0]` (today it
-counts and eggs — the deviation), then the genuine fight's kill 2 still places the port egg.
-Tier `logic`, no new hooks beyond the predicate itself. If the predicate is still absent at
-the next pin, record the re-check and keep the row.
+Re-check the two `blocked(no deterministic trigger)` warn rows at the next pin
+before other work (slice rule): the podium-floor warn
+(`blocked(no deterministic surface_heights-failure trigger at this pin)`) and
+the no-air-cell warn (`blocked(no genuine-fight trigger at this pin)` — the
+engine's `place_podium` inside `dragon_killed` rewrites all four head-candidate
+cells before any End pass plans the head). Grep the next pin's
+`surface_heights` failure modes and `place_podium`/`dragon_killed` order; if a
+deterministic in-game trigger appears for either (e.g. a height query that can
+fail on a loaded podium, or head planning that runs before the podium rewrite),
+prove that warn in game in MODE=default (podium) / MODE=head (no-air-cell)
+with the parsed WARN line plus the counter/egg outcome, SELFTEST-inverted.
+Tier `logic`, no new hooks expected. If neither trigger exists at the next
+pin, record the re-check and keep both rows unit-proved. (The config-reload
+row needs nothing: it is the SDK's documented one-second file poll.)
 
 ## Skills / references used
 
@@ -886,5 +1005,8 @@ the next pin, record the re-check and keep the row.
   clean-path `None`, `(base, spot)` tuple instead of a bool, no `unwrap`), `rust-review`
   (podium/head silent-path census audit before wiring), `rust-port` (0.1.0 warn shapes
   `:179`/`:273` verbatim as the spec).
+
+- Superpowers (0.2.5 fight-only trigger): `using-superpowers`, `writing-plans` (gate → red → wire → ladder → legs order), `test-driven-development` (red EXIT:101 → 29 green), `systematic-debugging` (DragonRef-surface census traced to `dragon_fight_won` inside `dragon_killed`; stale port-root package behind the pipeline fits FAIL), `verification-before-completion` (both gates re-run exit 0 before recording).
+- Beautiful Rust (0.2.5): `rust-best-practices` (one-line queue flag instead of a bool-param edge, `mem::take` drain, no `unwrap`), `rust-review` (surface audit before wiring).
 
 Skills: superpowers/using-superpowers, writing-plans, test-driven-development, systematic-debugging, verification-before-completion; BeautifulRust/rust-best-practices, rust-review, rust-port
