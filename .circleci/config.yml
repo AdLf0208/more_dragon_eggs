@@ -22,9 +22,10 @@
 # launcher-game.sh's env-root isolation (scratch HOME/XDG + SDK base).
 #
 # Caches (key v2, hardened 2026-12-15): paths the job ACTUALLY writes,
-# proven by the footprint listing step — .launcher-bin (relative) plus,
-# under the redirected launcher HOME/XDG roots, .cargo/registry,
-# horizon-launcher/{native,rust}. The assessment's v1 paths
+# proven by the footprint listing step — .launcher-bin (relative) plus
+# horizon-launcher/{native,rust} under the redirected XDG root (414M +
+# 592M in run #7; no .cargo dir exists anywhere in this job — the
+# launcher's cargo lives inside the rust slice). The assessment's v1 paths
 # (~/.cargo/registry, target, .sdk-cache) were dead in this job (save
 # warnings "Not found"; archive was .launcher-bin only, 66 MiB). Keyed
 # by the manifest pin (checksum of horizon-mod.toml); run 1 misses and
@@ -296,7 +297,6 @@ jobs:
           key: mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}-v2
           paths:
             - .launcher-bin
-            - /home/circleci/e2e-root/root/home/.cargo/registry
             - /home/circleci/e2e-root/root/data/horizon-launcher/native
             - /home/circleci/e2e-root/root/data/horizon-launcher/rust
 
