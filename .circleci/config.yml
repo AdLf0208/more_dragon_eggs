@@ -4,8 +4,9 @@
 # (ports/_shared/github-actions/template-pipeline.yml) on a machine
 # executor: sha-verified released launcher 0.2.110, Nightly at the
 # manifest pin (7ec3f5b), minimal-folder 26.3 prepare, native-build,
-# export, tools/e2e.sh default (+CONTROL_GAME differential) and the
-# inverted SELFTEST=1 leg. Ladder (fmt/test/clippy) is proven separately
+# export, tools/e2e.sh default (+CONTROL_GAME differential), MODE=head
+# (spawn_head=true wall-head differential) and the inverted
+# SELFTEST=1 leg. Ladder (fmt/test/clippy) is proven separately
 # on branch test/circleci-moredragoneggs (pipeline c59f578e, 124.2s).
 #
 # Executor: machine ubuntu-2404:current + large.gen2 (4 vCPU / 16 GiB /
@@ -20,11 +21,15 @@
 # (sourced by every step) and the `launcher` shell function reproduces
 # launcher-game.sh's env-root isolation (scratch HOME/XDG + SDK base).
 #
-# Caches: cargo registry+target and .sdk-cache/.launcher-bin keyed by
-# the manifest pin (checksum of horizon-mod.toml). Expectation: run 1
-# misses and saves; run 2 hits. Nightly install + Mojang prepare are NOT
-# cached (re-run each time, as on GH where those slices are cached but
-# prepare still runs).
+# Caches (key v2, hardened 2026-12-15): paths the job ACTUALLY writes,
+# proven by the footprint listing step — .launcher-bin (relative) plus,
+# under the redirected launcher HOME/XDG roots, .cargo/registry,
+# horizon-launcher/{native,rust}. The assessment's v1 paths
+# (~/.cargo/registry, target, .sdk-cache) were dead in this job (save
+# warnings "Not found"; archive was .launcher-bin only, 66 MiB). Keyed
+# by the manifest pin (checksum of horizon-mod.toml); run 1 misses and
+# saves, run 2 hits. Nightly versions dir + Mojang prepare are NOT
+# cached (prepare re-runs in ~16s, as on GH).
 #
 # Texts only reach the job log; no Mojang files are committed or stored
 # as artifacts. The custom e2e.sh's unused CLONE/PORT vars on main do
@@ -80,7 +85,7 @@ jobs:
       - restore_cache:
           name: Restore cargo/SDK/launcher caches (pin-keyed)
           keys:
-            - mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}-v1
+            - mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}-v2
             - mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-
       - run:
           name: Fetch released launcher 0.2.110 (sha256-verified)
@@ -227,6 +232,24 @@ jobs:
             echo "EXIT:$code"
             exit $code
       - run:
+          name: Run tools/e2e.sh MODE=head (spawn_head wall-head differential)
+          command: |
+            set +e
+            mkdir -p "$E2E_ROOT/scratch" "$PWD/e2e-shots" /tmp/opencode
+            env GAME="$E2E_ROOT/exports/moredragoneggs/horizon-client" \
+                CTL="$E2E_ROOT/exports/moredragoneggs/horizon-ctl" \
+                CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
+                RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
+                E2E_TMP="$E2E_ROOT/scratch" \
+                SOCK="$E2E_ROOT/scratch/moredragoneggs-e2e.sock" GSOCK="$E2E_ROOT/scratch/moredragoneggs-e2e-guest.sock" \
+                SHOT_DIR="$PWD/e2e-shots" LOG="$E2E_ROOT/scratch/e2e-head-transcript.log" \
+                MODE=head \
+                timeout 2400 bash tools/e2e.sh > /tmp/opencode/e2e-head-human.log 2>&1
+            code=$?
+            tail -n 40 "$E2E_ROOT/scratch/e2e-head-transcript.log" 2>/dev/null || tail -n 40 /tmp/opencode/e2e-head-human.log
+            echo "EXIT:$code"
+            exit $code
+      - run:
           name: Inverted SELFTEST leg (must fail)
           command: |
             set +e
@@ -245,14 +268,21 @@ jobs:
             echo "EXIT:$code"
             if [ $code -eq 0 ]; then echo "SELFTEST=1 run PASSED - inverted assertion did not fail"; exit 1; fi
             echo "SELFTEST inverted leg failed as required (EXIT:$code)"
+      - run:
+          name: Cache footprint listing (job-actual written dirs)
+          command: |
+            for d in "$PWD/.launcher-bin" "$HOME/.cargo/registry" "$PWD/target" "$E2E_ROOT/root/home/.cargo" "$E2E_ROOT/root/home/.cargo/registry" "$E2E_DATA/horizon-launcher/native" "$E2E_DATA/horizon-launcher/rust" "$E2E_DATA/horizon-launcher/versions" "$PWD/.minecraft"; do
+              if [ -e "$d" ]; then du -sh "$d" 2>/dev/null || true; else echo "MISSING: $d"; fi
+            done
+            df -h / | tail -n 1 || true
       - save_cache:
-          name: Save cargo/SDK/launcher caches
-          key: mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}-v1
+          name: Save cargo/SDK/launcher caches (job-actual paths, key v2)
+          key: mde-e2e-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}-v2
           paths:
-            - ~/.cargo/registry
-            - target
-            - .sdk-cache
             - .launcher-bin
+            - /home/circleci/e2e-root/root/home/.cargo/registry
+            - /home/circleci/e2e-root/root/data/horizon-launcher/native
+            - /home/circleci/e2e-root/root/data/horizon-launcher/rust
 
 workflows:
   build-and-test:
