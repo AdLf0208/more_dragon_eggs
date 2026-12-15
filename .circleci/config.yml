@@ -49,7 +49,7 @@ jobs:
               libxkbcommon0 libxkbcommon-x11-0 libgl1 libegl1 libfontconfig1-dev libxkbcommon-dev libxcb1-dev \
               libwayland-dev libvulkan-dev libxkbcommon-x11-dev python3-pil > /dev/null
             echo "apt done"
-            ldd --version | head -1
+            ldd --version | head -1 || true
             df -h / | tail -n 1
             mkdir -p /tmp/opencode
             ls /usr/share/vulkan/icd.d/ || true
@@ -101,7 +101,7 @@ jobs:
             fi
             echo "export LAUNCHER_BIN=$PWD/.launcher-bin/horizon-launcher" >> "$BASH_ENV"
             "$PWD/.launcher-bin/horizon-launcher" --version
-            echo "max GLIBC symbol: $(objdump -T "$PWD/.launcher-bin/horizon-launcher" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1) (runner: $(ldd --version | head -1))"
+            echo "max GLIBC symbol: $(objdump -T "$PWD/.launcher-bin/horizon-launcher" | grep -o 'GLIBC_[0-9.]*' | sort -V | tail -1) (runner: $(ldd --version | head -1 || true))"
       - run:
           name: Discover + install Nightly for the pin
           command: |
@@ -194,7 +194,7 @@ jobs:
           name: Export built + control versions
           command: |
             V="$E2E_DATA/horizon-launcher/versions"
-            built=$(ls -dt "$V"/native-"$SDK_PIN7"-* | head -n 1)
+            built=$(ls -dt "$V"/native-"$SDK_PIN7"-* | head -n 1 || true)
             [ -n "$built" ] && [ -d "$built" ] || { echo "no native-$SDK_PIN7-* version built"; ls "$V"; exit 1; }
             python3 - "$built/native-mods.json" "$SDK_PIN" moredragoneggs \<<'PYEOF'
             import json, sys
