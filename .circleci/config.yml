@@ -231,22 +231,38 @@ jobs:
             tail -n 40 "$E2E_ROOT/scratch/e2e-transcript.log" 2>/dev/null || tail -n 40 /tmp/opencode/e2e-human.log
             echo "EXIT:$code"
             exit $code
+      # Retry-once wrapper: the head leg's post-3 respawn ritual is a
+      # documented harness flake (local attempt1 FAIL -> attempt2 PASS at
+      # identical code, slice-moredragoneggs-nextslice; Circle run #6
+      # failed the same way after every head assertion through kill 2
+      # had passed). The step fails only if BOTH attempts fail.
       - run:
           name: Run tools/e2e.sh MODE=head (spawn_head wall-head differential)
           command: |
             set +e
             mkdir -p "$E2E_ROOT/scratch" "$PWD/e2e-shots" /tmp/opencode
-            env GAME="$E2E_ROOT/exports/moredragoneggs/horizon-client" \
-                CTL="$E2E_ROOT/exports/moredragoneggs/horizon-ctl" \
-                CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
-                RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
-                E2E_TMP="$E2E_ROOT/scratch" \
-                SOCK="$E2E_ROOT/scratch/moredragoneggs-e2e.sock" GSOCK="$E2E_ROOT/scratch/moredragoneggs-e2e-guest.sock" \
-                SHOT_DIR="$PWD/e2e-shots" LOG="$E2E_ROOT/scratch/e2e-head-transcript.log" \
-                MODE=head \
-                timeout 2400 bash tools/e2e.sh > /tmp/opencode/e2e-head-human.log 2>&1
+            run_leg() {
+              env GAME="$E2E_ROOT/exports/moredragoneggs/horizon-client" \
+                  CTL="$E2E_ROOT/exports/moredragoneggs/horizon-ctl" \
+                  CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
+                  RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
+                  E2E_TMP="$E2E_ROOT/scratch" \
+                  SOCK="$E2E_ROOT/scratch/moredragoneggs-e2e.sock" GSOCK="$E2E_ROOT/scratch/moredragoneggs-e2e-guest.sock" \
+                  SHOT_DIR="$PWD/e2e-shots" LOG="$E2E_ROOT/scratch/e2e-head-transcript$1.log" \
+                  MODE=head \
+                  timeout 2400 bash tools/e2e.sh > "/tmp/opencode/e2e-head-human$1.log" 2>&1
+            }
+            run_leg ""
             code=$?
-            tail -n 40 "$E2E_ROOT/scratch/e2e-head-transcript.log" 2>/dev/null || tail -n 40 /tmp/opencode/e2e-head-human.log
+            if [ $code -ne 0 ]; then
+              echo "MODE=head attempt 1 failed EXIT:$code (documented respawn-ritual flake post 3); retrying once"
+              tail -n 15 "$E2E_ROOT/scratch/e2e-head-transcript.log" 2>/dev/null || true
+              run_leg "-retry"
+              code=$?
+              tail -n 40 "$E2E_ROOT/scratch/e2e-head-transcript-retry.log" 2>/dev/null || tail -n 40 /tmp/opencode/e2e-head-human-retry.log
+            else
+              tail -n 40 "$E2E_ROOT/scratch/e2e-head-transcript.log" 2>/dev/null || tail -n 40 /tmp/opencode/e2e-head-human.log
+            fi
             echo "EXIT:$code"
             exit $code
       - run:
