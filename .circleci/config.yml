@@ -6,14 +6,11 @@
 # https://circleci.com/docs/reference/configuration-reference/ (version 2.1,
 # docker executor, checkout step, workflows)
 #
-# Source fetch: HTTPS clone instead of the `checkout` step. This is a
-# GitHub OAuth project (implicit pipeline definition, config_source
-# github_oauth), where `checkout` configures SSH and a deploy key is
-# required; the project currently has no SSH checkout key (API trigger
-# 403 "project has no SSH key", checkout-key list empty, 2026-12-15), and
-# the configuration reference says: "If you require git over HTTPS, do
-# not use this step [checkout]". The repo is public, so an unauthenticated
-# HTTPS clone of the triggering branch needs no key.
+# Source fetch: the `checkout` step (SSH for this GitHub OAuth project).
+# A matching deploy key now exists on both sides (CircleCI checkout-key
+# fingerprint MD5 51:74:54:5b:…:e7 = GitHub deploy key 173312896
+# "CircleCI", read-only, both created 2026-12-15T13:33:20Z), so the
+# standard checkout step is restored and itself proves the key works.
 #
 # What this job proves: source fetch, pinned toolchain (rustc/cargo/clippy/fmt
 # versions printed), sha256-verified fetch of the SDK api-source slice at the
@@ -32,11 +29,7 @@ jobs:
     environment:
       CARGO_INCREMENTAL: "0"
     steps:
-      - run:
-          name: Clone source over HTTPS (no SSH checkout key on this OAuth project)
-          command: |
-            git clone --depth 1 --branch "${CIRCLE_BRANCH:-test/circleci-moredragoneggs}" https://github.com/AdLf0208/more_dragon_eggs.git .
-            ls horizon-mod.toml Cargo.toml
+      - checkout
       - run:
           name: Toolchain versions
           command: |
