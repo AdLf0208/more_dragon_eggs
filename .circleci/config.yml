@@ -1,0 +1,75 @@
+# CircleCI probe for moredragoneggs (test branch only, never main).
+# Executor: docker cimg/rust:1.99.1 — CircleCI convenience Rust image whose
+# tag contains a complete Rust version + toolchain (rustfmt/clippy included);
+# tag 1.99.1 verified on Docker Hub 2026-12-15. Docs:
+# https://circleci.com/developer/images/image/cimg/rust
+# https://circleci.com/docs/reference/configuration-reference/ (version 2.1,
+# docker executor, checkout step, workflows)
+#
+# What this job proves: checkout, pinned toolchain (rustc/cargo/clippy/fmt
+# versions printed), sha256-verified fetch of the SDK api-source slice at the
+# manifest pin (1.79 MB, needed because Cargo.toml path-depends on
+# .horizon/sdk/api/crates/horizon-mod-api), materialisation into
+# .horizon/sdk/api, then cargo fmt --check, cargo test and
+# cargo clippy --all-targets -- -D warnings. It does NOT build a .hmod,
+# fetch the launcher/Nightly, or run tools/e2e.sh in game.
+version: 2.1
+
+jobs:
+  ladder:
+    docker:
+      - image: cimg/rust:1.99.1
+    resource_class: medium
+    environment:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - checkout
+      - run:
+          name: Toolchain versions
+          command: |
+            rustc --version
+            cargo --version
+            cargo clippy --version
+            cargo fmt --version
+      - restore_cache:
+          name: Restore cargo cache
+          keys:
+            - mde-cargo-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}
+            - mde-cargo-{{ arch }}-{{ checksum "horizon-mod.toml" }}-
+      - run:
+          name: Fetch pin SDK api-source slice (sha256-verified)
+          command: |
+            pin=$(grep -E '^[[:space:]]*horizon[[:space:]]*=' horizon-mod.toml | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+            echo "sdk pin: $pin"
+            test -n "$pin"
+            base="https://dl.playhorizon.dev/sdk-$pin"
+            mkdir -p .sdk-cache .horizon/sdk/api
+            curl -fsSLO "$base/sdk.json"
+            curl -fsSLO "$base/SHA256SUMS"
+            curl -fsSLO "$base/api-source.tar.xz"
+            mv sdk.json SHA256SUMS api-source.tar.xz .sdk-cache/
+            grep '  api-source.tar.xz$' .sdk-cache/SHA256SUMS | (cd .sdk-cache && sha256sum -c --quiet -)
+            echo "SDK api-source fetched + sha256-verified ($(stat -c %s .sdk-cache/api-source.tar.xz) bytes)"
+            tar -xJf .sdk-cache/api-source.tar.xz -C .horizon/sdk/api
+            test -f .horizon/sdk/api/crates/horizon-mod-api/Cargo.toml
+            echo "SDK api-source materialised at .horizon/sdk/api"
+      - run:
+          name: fmt --check
+          command: cargo fmt --check
+      - run:
+          name: cargo test
+          command: cargo test
+      - run:
+          name: cargo clippy -D warnings
+          command: cargo clippy --all-targets -- -D warnings
+      - save_cache:
+          name: Save cargo cache
+          key: mde-cargo-{{ arch }}-{{ checksum "horizon-mod.toml" }}-{{ checksum "Cargo.toml" }}
+          paths:
+            - target
+            - ~/.cargo/registry
+
+workflows:
+  build-and-test:
+    jobs:
+      - ladder
