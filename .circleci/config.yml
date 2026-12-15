@@ -162,7 +162,7 @@ jobs:
           name: launcher prepare (resources from minimal folder)
           command: |
             set +e
-            timeout 1800 launcher prepare --version "$NIGHTLY_TAG" --minecraft "$PWD/.minecraft" --json > /tmp/opencode/prepare.log 2>&1
+            timeout 1800 env HOME="$E2E_ROOT/root/home" XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_ROOT/root/config" HORIZON_SDK_BASE="https://dl.playhorizon.dev" "$LAUNCHER_BIN" prepare --version "$NIGHTLY_TAG" --minecraft "$PWD/.minecraft" --json > /tmp/opencode/prepare.log 2>&1
             code=$?
             tail -n 20 /tmp/opencode/prepare.log
             echo "EXIT:$code"
@@ -185,7 +185,7 @@ jobs:
           name: native-build (released launcher 0.2.110)
           command: |
             set +e
-            timeout 2400 launcher native-build "$PWD" --instance e2e --trust-native-code --json > /tmp/opencode/native-build.log 2>&1
+            timeout 2400 env HOME="$E2E_ROOT/root/home" XDG_DATA_HOME="$E2E_DATA" XDG_CONFIG_HOME="$E2E_ROOT/root/config" HORIZON_SDK_BASE="https://dl.playhorizon.dev" "$LAUNCHER_BIN" native-build "$PWD" --instance e2e --trust-native-code --json > /tmp/opencode/native-build.log 2>&1
             code=$?
             tail -n 30 /tmp/opencode/native-build.log
             echo "EXIT:$code"
