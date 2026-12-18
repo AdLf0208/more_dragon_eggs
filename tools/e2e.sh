@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.5 at pin 7ec3f5b.
 #
-# STATUS: the game must be built by the **launcher** (`ports/tools/launcher-game.sh build
+# STATUS: the game must be built by the **launcher** (`ports/tools/gh-slice.sh prepare (hosted)
 # moredragoneggs` exports GAME/CTL/CONTROL_GAME for the pin-7ec3f5b native build). Earlier
 # recuts ran this script at their pins (see notes.md); the 0.1.0 `.hnmod` run is historical.
 #
@@ -85,8 +85,8 @@
 # Needs the prepared 26.3 resources (RES), a launcher-built game (GAME) and the pin's horizon-ctl.
 set -uo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/moredragoneggs
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 CTL=${CTL:-}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
