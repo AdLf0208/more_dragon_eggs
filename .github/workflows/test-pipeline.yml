@@ -656,12 +656,10 @@ jobs:
         shell: bash
         run: |
           set +e
-          # The marker the inverted assertion prints: the generic inversion
-          # says "(selftest, must fail)", every family inversion
-          # "(selftest: must fail)". A leg that exits non-zero elsewhere is
-          # retried, never accepted.
-          marker='(selftest, must fail)'
-          [ "$SELFTEST_NAME" = "1" ] || marker='(selftest: must fail)'
+          # The marker the inverted assertion prints in this harness:
+          # `fail` prepends "FAIL: " to every SELFTEST message. A leg that
+          # exits non-zero elsewhere is retried, never accepted.
+          marker='FAIL: SELFTEST:'
           ok=0
           for attempt in 1 2 3; do
             env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" \
@@ -686,6 +684,54 @@ jobs:
             echo "attempt $attempt did not reach the SELFTEST=$SELFTEST_NAME inversion (EXIT:$code); retrying"
           done
           [ $ok -eq 1 ] || { echo "::error::the SELFTEST=$SELFTEST_NAME inversion never ran in 3 attempts - see the logs"; exit 1; }
+      - name: Run tools/e2e.sh MODE=head (head placement leg)
+        shell: bash
+        run: |
+          set +e
+          mkdir -p "$E2E_ROOT/scratch" "$PWD/e2e-shots" /tmp/opencode
+          env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" \
+              CTL="$E2E_ROOT/exports/$MOD_ID/horizon-ctl" \
+              CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
+              RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
+              E2E_TMP="$E2E_ROOT/scratch" \
+              SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-head.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-head-guest.sock" \
+              SHOT_DIR="$PWD/e2e-shots" LOG="$RUNNER_TEMP/e2e-head-transcript.log" \
+              MODE=head \
+              timeout 9000 bash tools/e2e.sh > "$RUNNER_TEMP/e2e-head-human.log" 2>&1
+          code=$?
+          tail -n 40 "$RUNNER_TEMP/e2e-head-transcript.log" 2>/dev/null || tail -n 40 "$RUNNER_TEMP/e2e-head-human.log"
+          echo "EXIT:$code"
+          exit $code
+      - name: Inverted SELFTEST leg MODE=head (must fail; only when the harness honors SELFTEST)
+        if: env.RUN_SELFTEST == 'true'
+        shell: bash
+        run: |
+          set +e
+          marker='FAIL: SELFTEST:'
+          ok=0
+          for attempt in 1 2 3; do
+            env GAME="$E2E_ROOT/exports/$MOD_ID/horizon-client" \
+                CTL="$E2E_ROOT/exports/$MOD_ID/horizon-ctl" \
+                CONTROL_GAME="$E2E_ROOT/exports/control/horizon-client" \
+                RES="$RES_DIR" HORIZON_RES="$RES_DIR" \
+                E2E_TMP="$E2E_ROOT/scratch" \
+                SOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-head-selftest-$attempt.sock" GSOCK="$E2E_ROOT/scratch/$MOD_ID-e2e-head-selftest-guest-$attempt.sock" \
+                SHOT_DIR="$PWD/e2e-shots" LOG="$RUNNER_TEMP/e2e-head-selftest-transcript-$attempt.log" \
+                MODE=head SELFTEST="$SELFTEST_NAME" \
+                timeout 2400 bash tools/e2e.sh > "$RUNNER_TEMP/e2e-head-selftest-$attempt.log" 2>&1
+            code=$?
+            tail -n 40 "$RUNNER_TEMP/e2e-head-selftest-transcript-$attempt.log" 2>/dev/null || tail -n 40 "$RUNNER_TEMP/e2e-head-selftest-$attempt.log"
+            echo "attempt $attempt (MODE=head SELFTEST=$SELFTEST_NAME) EXIT:$code"
+            if grep -qF "$marker" "$RUNNER_TEMP/e2e-head-selftest-$attempt.log"; then
+              if [ $code -eq 0 ]; then echo "::error::MODE=head SELFTEST=$SELFTEST_NAME run PASSED (exit 0) - the inverted assertion did not fail"; exit 1; fi
+              cp "$RUNNER_TEMP/e2e-head-selftest-$attempt.log" "$RUNNER_TEMP/e2e-head-selftest.log"
+              echo "MODE=head SELFTEST=$SELFTEST_NAME inverted leg failed as required (EXIT:$code)"
+              ok=1
+              break
+            fi
+            echo "attempt $attempt did not reach the MODE=head SELFTEST inversion (EXIT:$code); retrying"
+          done
+          [ $ok -eq 1 ] || { echo "::error::the MODE=head SELFTEST inversion never ran in 3 attempts - see the logs"; exit 1; }
       - name: Upload e2e logs (text only; no Mojang-derived files ever)
         if: always()
         uses: actions/upload-artifact@v4
@@ -697,6 +743,11 @@ jobs:
             ${{ runner.temp }}/e2e-selftest-transcript-*.log
             ${{ runner.temp }}/e2e-selftest-*.log
             ${{ runner.temp }}/e2e-selftest.log
+            ${{ runner.temp }}/e2e-head-transcript.log
+            ${{ runner.temp }}/e2e-head-human.log
+            ${{ runner.temp }}/e2e-head-selftest-transcript-*.log
+            ${{ runner.temp }}/e2e-head-selftest-*.log
+            ${{ runner.temp }}/e2e-head-selftest.log
             ${{ runner.temp }}/native-build.log
             ${{ runner.temp }}/native-build-pinbuilt.log
             ${{ runner.temp }}/launcher-build.log
