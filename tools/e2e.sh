@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # In-game check for More Dragon Eggs (fail-capable), SDK package 0.2.5 at pin 7ec3f5b.
 #
-# STATUS: the game must be built by the **launcher** (`ports/tools/launcher-game.sh build
+# STATUS: the game must be built by the **launcher** (`ports/tools/gh-slice.sh prepare (hosted)
 # moredragoneggs` exports GAME/CTL/CONTROL_GAME for the pin-7ec3f5b native build). Earlier
 # recuts ran this script at their pins (see notes.md); the 0.1.0 `.hnmod` run is historical.
 #
@@ -82,11 +82,16 @@
 # client), so this script observes it the way a player would: `execute if entity` for the dragon,
 # `ctl blocks` for the podium, the `/kill` feedback, and the mod's own state file.
 #
+# Vision evidence (owner ruling 2026-12-19): the default leg captures one rendered
+# frame when the caller provides SHOT_DIR (the hosted workflow lands it in
+# e2e-shots/). The launch is then --offscreen (a renderer, screenshots work);
+# without SHOT_DIR, or in an inverted SELFTEST leg, it stays --headless as before.
+#
 # Needs the prepared 26.3 resources (RES), a launcher-built game (GAME) and the pin's horizon-ctl.
 set -uo pipefail
 
-CLONE=/home/adlf/Desktop/all_the_mods_10_rust_rewrite
-PORT=$CLONE/ports/moredragoneggs
+CLONE=${CLONE:-$PWD}
+PORT=${PORT:-$CLONE}
 CTL=${CTL:-}
 GAME=${GAME:-}
 CONTROL_GAME=${CONTROL_GAME:-}
@@ -113,6 +118,17 @@ SCRATCH=""
 
 ctl() { "$CTL" --socket "$SOCK" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# One rendered frame for the vision gate: only when the caller sets SHOT_DIR
+# (hosted e2e-shots/), never in an inverted SELFTEST leg. A launch without a
+# renderer (--headless) cannot answer, so the caller must have used --offscreen.
+shot() {
+    local name=$1
+    [ -n "${SHOT_DIR:-}" ] && [ "$SELFTEST" != 1 ] || return 0
+    mkdir -p "$SHOT_DIR"
+    ctl screenshot "$SHOT_DIR/$name.png" >/dev/null 2>&1 \
+        || fail "screenshot $name failed (no rendered frame?)"
+    echo "screenshot: $SHOT_DIR/$name.png ($(stat -c %s "$SHOT_DIR/$name.png" 2>/dev/null || echo missing) bytes)"
+}
 dragon() { ctl command "execute if entity @e[type=minecraft:ender_dragon]" | jq -r '.chat[0]'; }
 egg_y() {
     ctl blocks 0 50 0 0 90 0 \
@@ -121,6 +137,33 @@ egg_y() {
 head_count() {
     ctl blocks -2 $((Y - 2)) -2 2 $((Y + 10)) 2 \
         | jq '[.blocks[] | select(.[3] | startswith("minecraft:dragon_wall_head"))] | length'
+}
+# The head is written on the server, but `ctl blocks` reads the window's copy of the world,
+# "which the server's changes reach in the next tick's broadcast" (horizon control.rs). One
+# read right after the server log line raced that broadcast in run 50956924257 (the kills=1
+# head line landed, the count read 0) and twice before; poll instead, bounded, so a head that
+# never lands still fails after the timeout.
+wait_heads() { # <min-count> [tries] -> echoes the last count; fails after tries*5 ticks
+    local min=$1 tries=${2:-12} h=0 n=0
+    while [ "$n" -lt "$tries" ]; do
+        h=$(head_count)
+        [ "${h:-0}" -ge "$min" ] && { echo "$h"; return 0; }
+        ctl wait 5 >/dev/null
+        n=$((n + 1))
+    done
+    echo "${h:-0}"
+    return 1
+}
+wait_heads_gone() { # [tries] -> echoes 0; fails while a head is still read
+    local tries=${1:-12} h=0 n=0
+    while [ "$n" -lt "$tries" ]; do
+        h=$(head_count)
+        [ "${h:-0}" -eq 0 ] && { echo 0; return 0; }
+        ctl wait 5 >/dev/null
+        n=$((n + 1))
+    done
+    echo "${h:-0}"
+    return 1
 }
 # The SDK's per-world data folder (`world_data_files()`): `<world>/horizon-mod-data/<mod id>/`.
 # The world dir's root (game dir vs HORIZON_HOME) is a launcher-build detail, so discover it.
@@ -255,11 +298,14 @@ place_config() {
 }
 
 launch() {
-    local game=$1
+    local game=$1 display=--headless
+    # A frame is only possible with a renderer: --offscreen when this leg captures
+    # (SHOT_DIR set, not an inverted SELFTEST leg), --headless otherwise.
+    [ -n "${SHOT_DIR:-}" ] && [ "$SELFTEST" != 1 ] && display=--offscreen
     rm -f "$SOCK"
     cd "$SCRATCH"
     "$CTL" --socket "$SOCK" launch \
-        --game "$game" --world "$WORLD" --seed 20261104 --creative --headless --wait \
+        --game "$game" --world "$WORLD" --seed 20261104 --creative "$display" --wait \
         --resources "$RES"
     ctl wait-ready 120
     ctl wait 10
@@ -373,7 +419,8 @@ assert_head_south() {
 remove_head_south() {
     ctl command "setblock 0 $((EGG - 1)) 1 minecraft:air" >/dev/null
     ctl wait 5 >/dev/null
-    [ "$(head_count)" = 0 ] || fail "the head could not be cleared for the next kill"
+    local gone
+    gone=$(wait_heads_gone) || fail "the head could not be cleared for the next kill (still $gone)"
     echo "head cleared"
 }
 
@@ -413,13 +460,14 @@ main_leg() {
         wait_log_line '[moredragoneggs] dragon kill kills=1' 60 \
             || fail "no kills=1 line in the game log after kill 1"
     fi
-    HEADS=$(head_count)
-    echo "dragon wall heads after kill 1: $HEADS"
     if [ "$MODE" = head ]; then
-        [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 1"
+        HEADS=$(wait_heads 1) || fail "spawn_head=true but no dragon wall head after kill 1 (count $HEADS)"
+        echo "dragon wall heads after kill 1: $HEADS"
         assert_head_south
         remove_head_south
     else
+        HEADS=$(head_count)
+        echo "dragon wall heads after kill 1: $HEADS"
         [ "$HEADS" -eq 0 ] || fail "spawn_head=false but a dragon wall head appeared"
     fi
     [ "$(air_warn_lines)" = 0 ] || fail "a no-air-cell warn line appeared on a landed head path (kill 1), got $(air_warn_lines)"
@@ -525,13 +573,20 @@ main_leg() {
     K2=$(first_line_no 'dragon kill kills=2')
     echo "kill line numbers in game log: kills=1 at $K1, kills=2 at $K2"
     [ "$K1" -gt 0 ] && [ "$K2" -gt "$K1" ] || fail "kill lines missing or out of order (kills=1 then kills=2 required)"
-    HEADS=$(head_count)
-    echo "dragon wall heads after kill 2: $HEADS"
+    # The slice's rendered frame: the podium at the kill-2 moment, egg (and, in
+    # MODE=head, the wall head) placed. Same default leg, after the assertions.
+    tp_south
+    ctl look-at-block 0 "$SECOND" 0 south >/dev/null 2>&1 || true
+    ctl wait 5 >/dev/null
+    shot "mdeggs-$MODE-kill2"
     if [ "$MODE" = head ]; then
-        [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 2"
+        HEADS=$(wait_heads 1) || fail "spawn_head=true but no dragon wall head after kill 2 (count $HEADS)"
+        echo "dragon wall heads after kill 2: $HEADS"
         assert_head_south
         remove_head_south
     else
+        HEADS=$(head_count)
+        echo "dragon wall heads after kill 2: $HEADS"
         [ "$HEADS" -eq 0 ] || fail "spawn_head=false but a dragon wall head appeared"
     fi
 
@@ -573,9 +628,8 @@ main_leg() {
     [ "$(podium_warn_lines)" = 0 ] || fail "a no-podium-floor line appeared on the clean kill 3, got $(podium_warn_lines)"
     echo "clean kill 3: no new could-not-write line (still 1, kill 2's), no could-not-place line, no new no-air-cell line, no podium-floor line, kill line present"
     if [ "$MODE" = head ]; then
-        HEADS=$(head_count)
+        HEADS=$(wait_heads 1) || fail "spawn_head=true but no dragon wall head after kill 3 (count $HEADS)"
         echo "dragon wall heads after kill 3: $HEADS"
-        [ "$HEADS" -ge 1 ] || fail "spawn_head=true but no dragon wall head after kill 3"
         assert_head_south
 
         # Summoned leg (kill 4, 0.2.5): fill all four head-candidate cells with stone,
